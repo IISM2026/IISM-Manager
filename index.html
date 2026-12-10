@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0f766e">
+  <title>IISM Academic Manager</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <img id="brand-logo" class="brand-logo" src="icons/icon-192.png" alt="School logo">
+        <div>
+          <div id="brand-name" class="brand-title">INTERNATIONAL ISLAMIC SCHOOL MALAYSIA (SECONDARY)</div>
+          <div id="brand-sub" class="brand-sub">Academic Manager</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="mode-badge" class="badge badge-muted">Public view</span>
+        <button type="button" id="btn-refresh" class="btn btn-ghost" title="Reload data">Refresh</button>
+        <button type="button" id="btn-colour" class="btn btn-ghost">Colour</button>
+        <button type="button" id="btn-teacher-auth" class="btn btn-outline">Teacher sign in</button>
+        <button type="button" id="btn-admin-auth" class="btn btn-primary">Admin</button>
+      </div>
+    </header>
+
+    <div id="demo-banner" class="demo-banner hidden">
+      Demo mode is active (Supabase keys in <code>supabase-config.js</code> are placeholders). Changes are kept in memory only for this session.
+    </div>
+
+    <nav class="tab-nav" aria-label="Main navigation">
+      <div id="tab-bar" class="tab-bar"></div>
+    </nav>
+
+    <main id="main-content" class="main-content">
+      <div class="loading-card">Loading school data...</div>
+    </main>
+  </div>
+
+  <div id="modal-root" class="modal-root hidden" aria-hidden="true"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <section id="print-stage" class="print-stage" aria-hidden="true"></section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
