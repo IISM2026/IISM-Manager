@@ -54,7 +54,7 @@ function installAttendance(api) {
   const byName = (a, b) => natCompare(a.Name, b.Name);
 
   /** Students of one section, plus the labels printed on the sheet. */
-  function sectionFor({ cid, sub, grade, group, teacher }) {
+  function sectionFor({ cid, sub, grade, group, teacher, venue }) {
     const c = ctx();
     let list = [];
     let subjectLabel = '', groupLabel = '', classLabel = '', gradeLabel = '';
@@ -81,7 +81,7 @@ function installAttendance(api) {
       if (a) teacher = a.TeacherCode;
     }
     const gOrder = (s) => { const x = String(s.Gender || '').trim().toUpperCase().slice(0, 1); return x === 'M' ? 0 : x === 'F' ? 1 : 2; };
-    return { classLabel, gradeLabel, subjectLabel, groupLabel, teacher: teacher || '', students: list.sort((x, y) => gOrder(x) - gOrder(y) || byName(x, y)) };
+    return { classLabel, gradeLabel, subjectLabel, groupLabel, venue: venue || '', teacher: teacher || '', students: list.sort((x, y) => gOrder(x) - gOrder(y) || byName(x, y)) };
   }
 
   function sections() {
@@ -95,7 +95,7 @@ function installAttendance(api) {
       const sub = c.subjectById[a.SubjectID];
       if (!sub) return [];
       const cid = a.Class ? normalizeClassId(a.Class, Object.keys(c.classById)) : '';
-      return [sectionFor({ cid, sub, grade: a.Grade, group: a.Group, teacher: a.TeacherCode })];
+      return [sectionFor({ cid, sub, grade: a.Grade, group: a.Group, teacher: a.TeacherCode, venue: api.venueLabel(a.Venue) })];
     }
     const sub = c.subjectById[A.subject];
     if (!A.grade || !sub) return [];
@@ -168,23 +168,23 @@ function installAttendance(api) {
     const { sec, chunk, start } = p;
     const cols = dateColumns();
     const b = brand();
-    const multiClass = uniq(sec.students.map((s) => s.Class)).length > 1;
-    const dateW = 145 / cols.length;
+    const showClass = uniq(sec.students.map((s) => s.Class)).length > 1 || !!sec.groupLabel;
+    const dateW = (145 - (showClass ? 14 : 0)) / cols.length;
     const hasDates = cols.some((c) => c.n !== '');
     const head1 = cols.map((c) => `<th class="att-d">${hasDates && c.n !== '' ? `<span>${esc(c.n)}</span><small>${esc(c.w)}</small>` : ''}</th>`).join('');
     const rows = Array.from({ length: PER_PAGE }, (_, i) => {
       const s = chunk[i];
       const cells = cols.map(() => '<td></td>').join('');
-      return `<tr><td class="att-n">${start + i + 1}</td><td class="att-name">${s ? `${esc(nameOf(s))}${multiClass ? ` <span class="att-cls">${esc(s.Class)}</span>` : ''}` : ''}</td><td class="att-g">${s ? esc(genderOf(s)) : ''}</td>${cells}<td></td></tr>`;
+      return `<tr><td class="att-n">${start + i + 1}</td><td class="att-name">${s ? esc(nameOf(s)) : ''}</td>${showClass ? `<td class="att-g">${s ? esc(s.Class) : ''}</td>` : ''}<td class="att-g">${s ? esc(genderOf(s)) : ''}</td>${cells}<td></td></tr>`;
     }).join('');
     const subj = subjectLine(sec);
     const teacher = teacherLine(sec);
     return `<section class="sheet att-sheet">
       <header class="att-head"><div class="att-logo"><img src="${esc(b.logo)}" alt="School logo"></div>
         <div class="att-heads"><div>${esc(b.name)}</div><div>${esc(semesterText())} : ATTENDANCE SHEET</div></div><div></div></header>
-      <div class="att-info"><span>Subject: ${esc(subj)}</span><span>Grade: ${esc(gradeLine(sec))}</span><span>Month: ${esc(monthName())}</span></div>
-      <table class="att-table"><colgroup><col style="width:8mm"><col><col style="width:17mm">${cols.map(() => `<col style="width:${dateW.toFixed(2)}mm">`).join('')}<col style="width:23.5mm"></colgroup>
-        <thead><tr><th>No.</th><th>Name</th><th>Gender</th>${head1}<th class="att-tot">Total<br>Absence</th></tr></thead>
+      <div class="att-info"><span>Subject: ${esc(subj)}</span><span>Grade: ${esc(gradeLine(sec))}</span><span>Month: ${esc(monthName())}</span>${sec.groupLabel && sec.venue ? `<span>Venue: ${esc(sec.venue)}</span>` : ''}</div>
+      <table class="att-table"><colgroup><col style="width:8mm"><col>${showClass ? '<col style="width:14mm">' : ''}<col style="width:17mm">${cols.map(() => `<col style="width:${dateW.toFixed(2)}mm">`).join('')}<col style="width:23.5mm"></colgroup>
+        <thead><tr><th>No.</th><th>Name</th>${showClass ? '<th>Class</th>' : ''}<th>Gender</th>${head1}<th class="att-tot">Total<br>Absence</th></tr></thead>
         <tbody>${rows}</tbody></table>
       <div class="att-sign">
         <div class="att-s1"><i>Prepared by:</i><div class="att-line">${A.showName ? esc(teacher) : ''}</div><span>${esc(subj ? subj + ' ' : '')}Teacher</span></div>
@@ -328,25 +328,28 @@ function installAttendance(api) {
     const wb = X.utils.book_new();
     const used = new Set();
     const b = brand();
-    const dc = cols.length, width = 3 + dc + 1;
+    const dc = cols.length;
     const hasDates = cols.some((c) => c.n !== '');
     pages.forEach((p) => {
       const { sec, chunk, start } = p;
       const subj = subjectLine(sec), teacher = teacherLine(sec);
+      const showClass = uniq(sec.students.map((s) => s.Class)).length > 1 || !!sec.groupLabel;
+      const lead = showClass ? 4 : 3;
+      const width = lead + dc + 1;
       const aoa = [
         [b.name], [`${semesterText()} : ATTENDANCE SHEET`], [],
-        [`Subject: ${subj}`, '', '', `Grade: ${gradeLine(sec)}`, ...Array.from({ length: Math.max(0, dc - 2) }, () => ''), '', `Month: ${monthName()}`],
-        ['No.', 'Name', 'Gender', ...cols.map((c) => (hasDates && c.n !== '' ? c.n : '')), 'Total Absence']
+        [`Subject: ${subj}`, '', '', `Grade: ${gradeLine(sec)}`, ...Array.from({ length: Math.max(0, dc - 2) + (showClass ? 1 : 0) }, () => ''), '', `Month: ${monthName()}`, ...(sec.groupLabel && sec.venue ? [`Venue: ${sec.venue}`] : [])],
+        ['No.', 'Name', ...(showClass ? ['Class'] : []), 'Gender', ...cols.map((c) => (hasDates && c.n !== '' ? c.n : '')), 'Total Absence']
       ];
       for (let i = 0; i < PER_PAGE; i++) {
         const s = chunk[i];
-        aoa.push([start + i + 1, s ? nameOf(s) : '', s ? genderOf(s) : '', ...Array.from({ length: dc }, () => ''), '']);
+        aoa.push([start + i + 1, s ? nameOf(s) : '', ...(showClass ? [s ? s.Class : ''] : []), s ? genderOf(s) : '', ...Array.from({ length: dc }, () => ''), '']);
       }
       aoa.push([], ['Prepared by:', '', '', '', 'Checked by:', '', '', '', '', 'Verified by:', '', '', '', '', 'Endorsed by:']);
       aoa.push([A.showName ? teacher : '']);
       aoa.push([`${subj ? subj + ' ' : ''}Teacher`, '', '', '', 'Coordinator', '', '', '', '', 'Academic Coordinator', '', '', '', '', 'Principal']);
       const ws = X.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = [{ wch: 5 }, { wch: 38 }, { wch: 8 }, ...Array.from({ length: dc }, () => ({ wch: 4.6 })), { wch: 14 }];
+      ws['!cols'] = [{ wch: 5 }, { wch: 38 }, ...(showClass ? [{ wch: 7 }] : []), { wch: 8 }, ...Array.from({ length: dc }, () => ({ wch: 4.6 })), { wch: 14 }];
       ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: width - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: width - 1 } }];
       ws['!pageSetup'] = { orientation: 'landscape', paperSize: 9, fitToWidth: 1, fitToHeight: 1 };
       ws['!sheetPr'] = { pageSetUpPr: { fitToPage: true } };
@@ -361,6 +364,17 @@ function installAttendance(api) {
   }
 
   VIEWS.attendance = { build, refresh };
+
+  /** Used by the My subjects tab: the attendance sheet of one of the teacher's subjects. */
+  api.attendanceTools = {
+    config: A,
+    choose(assignmentId) { A.src = 'mine'; A.assign = assignmentId; A.tname = null; A.subjectText = null; A.gradeText = null; A.semText = null; },
+    hasStudents() { return sheetPages().length > 0; },
+    html() { return sheetsHtml(); },
+    pageCount() { return sheetPages().length; },
+    async xlsx() { await exportXlsx(); },
+    log() { logActivity('attendance.print', `Attendance sheet ${summaryText()}`); }
+  };
 }
 
 /* =====================================================================
@@ -630,7 +644,6 @@ function installCalendar(api) {
         <button type="button" class="btn admin-only" data-act="import">Import CSV / ICS</button>
         <button type="button" class="btn" data-act="pdf">Print / PDF</button>
         <button type="button" class="btn" data-act="png">Image (PNG)</button>
-        <button type="button" class="btn" data-act="csv">CSV</button>
         <button type="button" class="btn" data-act="ics">ICS</button></div>
       ${legendHtml()}
       <div id="cal-empty"></div>
@@ -651,7 +664,6 @@ function installCalendar(api) {
       import: () => openImport(),
       pdf: () => printCal(),
       png: () => exportPng(),
-      csv: () => exportCsv(),
       ics: () => exportIcs(),
       loaddraft: () => loadDraft()
     });
@@ -828,11 +840,6 @@ function installCalendar(api) {
 
   /* ---- export ---- */
 
-  function exportCsv() {
-    const rows = S.calendar.slice().sort((a, b) => String(a.Start).localeCompare(String(b.Start))).map((e) => [e.Title, e.Start, e.End || e.Start, e.StartTime || '', e.EndTime || '', typeOf(e), colorOf(e), isHolidayEv(e) ? 'true' : 'false', e.Notes || '']);
-    download(`iism-calendar-${api.today()}.csv`, api.toCsv(['Title', 'Start', 'End', 'Start Time', 'End Time', 'Type', 'Colour', 'Holiday', 'Notes'], rows));
-    logActivity('calendar.export', 'Exported the calendar as CSV');
-  }
 
   function exportIcs() {
     const esc2 = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
@@ -997,7 +1004,7 @@ function installActivity(api) {
     root.innerHTML = `<div class="panel"><h2>Activity log</h2>
       <div class="toolbar"><label class="lbl-inline" for="ac-n">Newest</label><select id="ac-n" class="cell-input">${options([50, 100, 300].map((n) => ({ value: n, label: `${n} entries` })), L.n)}</select>
         <button type="button" class="btn btn-primary" data-act="load">Load / refresh</button><span class="spacer"></span>
-        <button type="button" class="btn" data-act="csv">Download CSV</button><button type="button" class="btn btn-danger-ghost" data-act="clear">Delete shown entries</button></div>
+        <button type="button" class="btn btn-danger-ghost" data-act="clear">Delete shown entries</button></div>
       <div id="ac-body"></div></div>`;
     root.addEventListener('change', (e) => {
       if (e.target.id === 'ac-n') L.n = Number(e.target.value);
@@ -1007,7 +1014,6 @@ function installActivity(api) {
     root.addEventListener('input', (e) => { if (e.target.id === 'ac-q') { L.q = e.target.value; paintList(); } });
     bindActions(root, {
       load: () => load(),
-      csv: () => { download(`iism-activity-${api.today()}.csv`, api.toCsv(['Time', 'Who', 'Action', 'Summary'], filtered().map((r) => [r.At, r.Actor, r.Action, r.Summary]))); },
       clear: async () => {
         const rows = filtered();
         if (!rows.length) { toast('Nothing to delete.', 'info'); return; }

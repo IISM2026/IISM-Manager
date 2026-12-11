@@ -458,6 +458,8 @@ export function computeWorkload(ctx) {
     for (const [sname, group] of Object.entries(st.EnrolledSubjects || {})) { const sb = ctx.subjectByName[sname]; if (sb) liveGroups.add(`${sb.SubjectID}|${group}`); }
   }
   for (const subj of ctx.state.subjects) {
+    // a subject taught class by class has no groups: its old group-to-teacher map is only a fallback for students
+    if (ctx.state.assignments.some((a) => a.SubjectID === subj.SubjectID && a.Class && !a.Group)) continue;
     for (const [group, t] of Object.entries(subj.Groups || {})) {
       if (!t || liveGroups.has(`${subj.SubjectID}|${group}`)) continue;
       const w = get(t);
