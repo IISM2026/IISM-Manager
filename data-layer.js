@@ -353,13 +353,14 @@ export function makeSupabaseStore() {
     async enrol(ops, by, pass) {
       if (by) {
         for (let i = 0; i < ops.length; i += 200) {
-          await rpc('teacher_enrol', { p_code: by, p_pass: pass, p_ops: ops.slice(i, i + 200).map((o) => ({ id: o.id, sub: o.sub, group: o.group })) });
+          await rpc('teacher_enrol', { p_code: by, p_pass: pass, p_ops: ops.slice(i, i + 200).map((o) => ({ id: o.id, sub: o.sub, group: o.group, replace: o.replace || null })) });
         }
         ops.forEach((o) => {
           const d = cache.students.get(o.id);
           if (!d) return;
           const e = { ...(d.EnrolledSubjects || {}) };
           if (o.group == null) delete e[o.sub]; else e[o.sub] = o.group;
+          if (o.replace) delete e[o.replace];
           d.EnrolledSubjects = e;
         });
         emit('students', false);
@@ -370,6 +371,7 @@ export function makeSupabaseStore() {
       ops.forEach((o) => {
         const base = per.get(o.id) || { ...((cache.students.get(o.id) || {}).EnrolledSubjects || {}) };
         if (o.group == null) delete base[o.sub]; else base[o.sub] = o.group;
+        if (o.replace) delete base[o.replace];
         per.set(o.id, base);
       });
       per.forEach((e, id) => merges.push({ type: 'merge', col: 'students', id, data: { EnrolledSubjects: e } }));

@@ -10,7 +10,7 @@ import { makeSupabaseStore } from './data-layer.js';
 import {
   TEACHING_ROLES, STREAM, UPPER_STREAMS, normStream, DEFAULT_SUBJECTS, IE_SUBJECTS, IE_REMOVED,
   loose, docId, uniq, natCompare, isTeachingRole, normalizeClassId, gradeOfClass, sectionOfClass,
-  defaultGroupFor, requirementsFor, evaluateStudent, missingLabel, autoAssignEnrolment,
+  defaultGroupFor, requirementsFor, effectiveStream, evaluateStudent, missingLabel, autoAssignEnrolment,
   buildContext, teachersFor, computeWorkload, studentsInList,
   toMin, examsOverlap, matchStudentsForExam, findExamConflicts, conflictsForDraft,
   examsForStudent, examsForInvigilator, compareExams, fmtDate, fmtBirth,
@@ -146,6 +146,46 @@ function confirmDialog(message, { okLabel = 'Confirm', danger = false, title = '
       onClose: () => { if (!done) resolve(false); }
     });
     return m;
+  });
+}
+
+/** Shows a name list first: untick anyone to leave them out, then print or download only the ticked students. */
+function previewStudentList(list, title, subtitle, opts = {}) {
+  if (!list.length) { toast('There are no students in this list.', 'info'); return null; }
+  const sections = listSections(list, opts);
+  const extra = opts.extra;
+  const span = 5 + (extra ? 1 : 0);
+  const off = new Set();
+  const rows = sections.map((sec) => `<tr class="pv-sec"><td colspan="${span}"><b>${esc(sec.label || 'All students')}</b> <small class="muted">${sec.students.length}</small></td></tr>`
+    + sec.students.map((s) => `<tr><td><input type="checkbox" data-pv="${esc(s.StudentID)}" checked aria-label="Include ${esc(s.Name)}"></td><td>${esc(s.StudentID)}</td><td>${esc(s.Name)}</td><td>${esc(s.Gender)}</td><td>${esc(s.Class)}</td>${extra ? `<td>${esc(extra.map[s.StudentID] || '')}</td>` : ''}</tr>`).join('')).join('');
+  const picked = () => list.filter((s) => !off.has(s.StudentID));
+  return openModal({
+    title: `${title}${subtitle ? ' - ' + subtitle : ''}`, wide: true,
+    body: `<div class="toolbar"><button type="button" class="btn btn-sm" data-pvall="1">Tick all</button><button type="button" class="btn btn-sm" data-pvall="0">Untick all</button><span class="muted" id="pv-n"></span></div>
+      <div class="table-wrap pv-wrap"><table class="data"><thead><tr><th></th><th>StudentID</th><th>Name</th><th>Gender</th><th>Class</th>${extra ? `<th>${esc(extra.header)}</th>` : ''}</tr></thead><tbody>${rows}</tbody></table></div>`,
+    footer: [
+      { label: 'Close' },
+      { label: 'CSV', onClick: () => { const l = picked(); if (!l.length) { toast('Tick at least one student.', 'error'); return false; } csvStudents(l, slug(title) || 'student-list', extra, { subject: opts.subject, group: opts.group, invigilators: opts.invigilators, title }); return false; } },
+      { label: 'Print / PDF', kind: 'primary', onClick: () => { const l = picked(); if (!l.length) { toast('Tick at least one student.', 'error'); return false; } printHtml(studentListSheet(l, title, subtitle, opts)); return false; } }
+    ],
+    onOpen: (api) => {
+      const root = api.el;
+      const count = () => { $('#pv-n', root).textContent = `${list.length - off.size} of ${list.length} ticked`; };
+      root.addEventListener('change', (e) => {
+        const id = e.target.dataset && e.target.dataset.pv;
+        if (id === undefined) return;
+        if (e.target.checked) off.delete(id); else off.add(id);
+        count();
+      });
+      root.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-pvall]');
+        if (!b) return;
+        const on = b.dataset.pvall === '1';
+        $$('[data-pv]', root).forEach((i) => { i.checked = on; if (on) off.delete(i.dataset.pv); else off.add(i.dataset.pv); });
+        count();
+      });
+      count();
+    }
   });
 }
 
@@ -606,6 +646,17 @@ const TAB_DEFS = [
   { id: 'settings', label: 'Settings', who: 'admin' }
 ];
 const tabDef = (id) => TAB_DEFS.find((t) => t.id === id);
+const appSettings = () => S.settings.find((d) => d._id === 'app') || {};
+/** Tabs in the order the admin chose in Settings (Home always first; new tabs go to the end). */
+function orderedTabs() {
+  const saved = (appSettings().TabOrder || []).filter((id) => id !== 'home' && tabDef(id));
+  const rest = TAB_DEFS.filter((t) => t.id !== 'home' && !saved.includes(t.id)).map((t) => t.id);
+  return [TAB_DEFS[0], ...[...saved, ...rest].map(tabDef)];
+}
+async function saveTabSettings(patch) {
+  const cur = appSettings();
+  await saveDoc('settings', 'app', { HiddenTabs: cur.HiddenTabs || [], TabOrder: cur.TabOrder || [], ...patch });
+}
 const hiddenTabs = () => new Set(((S.settings.find((d) => d._id === 'app') || {}).HiddenTabs) || []);
 const tabLabel = (t) => (t.id === 'timetable' && !isAdmin() ? 'My timetable' : t.id === 'mysubjects' && isAdmin() ? 'By teacher' : t.label);
 
@@ -620,7 +671,7 @@ function tabAllowed(id) {
 
 function renderTabs() {
   const nav = $('#tabs');
-  const list = TAB_DEFS.filter((t) => tabAllowed(t.id));
+  const list = orderedTabs().filter((t) => tabAllowed(t.id));
   const sig = list.map((t) => t.id + ':' + tabLabel(t)).join('|');
   if (nav.dataset.sig === sig) return;
   nav.dataset.sig = sig;
@@ -1284,7 +1335,7 @@ function openTeacherDetail(code) {
         if (!b) return;
         const [, u] = entries[Number(b.dataset.unit)];
         const list = sortStudents([...u.students].map((id) => c.studentById[id]).filter(Boolean), 'class');
-        printHtml(studentListSheet(list, `${staff.Name} - ${u.label}`, 'Student name list'));
+        previewStudentList(list, `${staff.Name} - ${u.label}`, 'Student name list');
       });
     }
   });
@@ -1454,7 +1505,7 @@ function studentsBuild() {
   bindActions(root, {
     add: () => openStudentEditor(null),
     csv: () => csvStudents(filterStudents(f), 'students', null, { subject: f.subject, group: f.group, title: 'Student list' }),
-    print: () => printHtml(studentListSheet(filterStudents(f), 'Student list', describeStudentFilter(f), { subject: f.subject, group: f.group })),
+    print: () => previewStudentList(filterStudents(f), 'Student list', describeStudentFilter(f), { subject: f.subject, group: f.group }),
     edit: (t) => { UI.editing.students = t.dataset.id; studentsRefresh(true); },
     cancel: () => endEdit('students'),
     save: (t) => saveStudentInline(t.dataset.id),
@@ -2061,18 +2112,38 @@ function subjectsBuild() {
     <div id="sj-pe"></div>
     <div class="table-wrap" id="sj-table"></div>`;
   $('#sj-grade', root).addEventListener('change', (e) => { f.grade = e.target.value; f.manage = false; subjectsRefresh(); });
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.classList.contains('asg-t')) sjSetTeacher(t.dataset.id, t.value);
+    else if (t.classList.contains('asg-v')) msSetVenue(t.dataset.id, t.value);
+  });
   bindActions(root, {
     add: () => openSubjectEditor(null),
     edit: (t) => openSubjectEditor(t.dataset.id),
     del: (t) => deleteSubject(t.dataset.id),
     papers: (t) => openPapersEditor(t.dataset.id, Number(f.grade)),
     assign: (t) => openSubjectAssign(t.dataset.id, Number(f.grade)),
+    stu: (t) => openEnrolModal(t.dataset.id),
+    rm: (t) => msRemove(t.dataset.id),
     pickgrade: (t) => { f.grade = t.dataset.g; f.manage = false; subjectsRefresh(); },
     manage: () => { f.manage = !f.manage; subjectsRefresh(); },
     addpe: async () => {
       try { await saveDoc('subjects', 'PE', { SubjectID: 'PE', Name: 'Physical Education', Groups: {}, ExamPapers: ['Paper 1'], ExamPapersByGrade: {}, OfferedGrades: [7, 8, 9, 10, 11], OfferedClasses: [], WholeGrade: true }); toast('Physical Education (PE) added for Grades 7 to 11.', 'success'); } catch (e) { /* reported */ }
     }
   });
+}
+
+/** Changes the teacher of one assignment straight from the Subjects list. */
+async function sjSetTeacher(id, teacher) {
+  const a = S.assignments.find((x) => x.id === id);
+  if (!a || !teacher || a.TeacherCode === teacher) return;
+  const data = { TeacherCode: teacher, SubjectID: a.SubjectID, Grade: a.Grade, Class: a.Class || '', Group: a.Group || '', Venue: a.Venue || '', Notes: a.Notes || '' };
+  try {
+    await runBatch([{ type: 'delete', col: COL.assignments, id: docId(a.id) }, { type: 'set', col: COL.assignments, id: assignmentDocId(data), data }]);
+    logActivity('assignment.save', `Teacher of ${a.SubjectID} ${a.Class || 'group ' + a.Group} changed from ${a.TeacherCode} to ${teacher}`);
+    toast('Teacher changed.', 'success', 1800);
+  } catch (e) { /* reported */ }
+  subjectsRefresh();
 }
 
 function subjectsRefresh() {
@@ -2097,7 +2168,11 @@ function subjectsRefresh() {
         { h: 'ID', cell: (r) => `<b>${esc(r.SubjectID)}</b>` },
         { h: 'Subject', cell: (r) => esc(r.Name) },
         { h: 'Offered to grades', cell: (r) => (subjectGrades(r).map((x) => `<span class="chip">${x}</span>`).join(' ') || '<span class="muted">none</span>') + (subjectIsWholeGrade(r) ? ' <span class="chip chip-paper" title="Timetable only: taught to the whole grade, no student enrolment">whole grade</span>' : '') + (r.OfferedClasses && r.OfferedClasses.length ? ` <small class="muted" title="Only these classes">${esc(r.OfferedClasses.join(', '))}</small>` : '') },
-        { h: 'Groups &rarr; teacher <small class="muted"></small>', cell: (r) => Object.entries(r.Groups || {}).sort((a, b) => natCompare(a[0], b[0])).map(([k, t]) => `<span class="chip" title="${esc(teacherName(t))}">${esc(k)} &rarr; ${esc(t)}</span>`).join(' ') || '<span class="muted">-</span>' },
+        { h: 'Groups &rarr; teacher', cell: (r) => {
+          const own = Object.entries(r.Groups || {}).map(([k, t]) => ({ k, t, g: '' }));
+          const fromAssign = S.assignments.filter((a) => a.SubjectID === r.SubjectID && a.Group && a.Group !== WHOLE_GRADE_GROUP && !own.some((o) => o.k === a.Group && o.t === a.TeacherCode)).map((a) => ({ k: a.Group, t: a.TeacherCode, g: a.Grade }));
+          return [...own, ...fromAssign].sort((a, b) => natCompare(a.k, b.k) || natCompare(a.t, b.t)).map((o) => `<span class="chip" title="${esc(teacherName(o.t))}">${esc(o.k)} &rarr; ${esc(o.t)}${o.g ? ' <small class="muted">Gr ' + esc(o.g) + '</small>' : ''}</span>`).join(' ') || '<span class="muted">-</span>';
+        } },
         { h: 'Students', cls: 'num', cell: (r) => counts[r.Name] || 0 }
       ],
       actions: (r) => `<button class="btn btn-sm" data-act="edit" data-id="${esc(r.SubjectID)}">Edit</button>
@@ -2127,19 +2202,18 @@ function subjectsRefresh() {
       { h: 'ID', cell: (r) => `<b>${esc(r.SubjectID)}</b>` },
       { h: 'Subject', cell: (r) => esc(r.Name) },
       {
-        h: `Whole class <small class="muted">(Grade ${g} classes)</small>`, cell: (r) => {
-          const mine = S.assignments.filter((a) => a.SubjectID === r.SubjectID && !a.Group && a.Class);
-          const chips = classes.map((cl) => {
-            const a = mine.find((x) => normalizeClassId(x.Class, classIds) === cl.ClassID);
-            return a ? `<span class="chip" title="${esc(teacherName(a.TeacherCode))}">${esc(cl.ClassID)} &rarr; ${esc(a.TeacherCode)}</span>` : '';
-          }).filter(Boolean);
-          return chips.join(' ') || '<span class="muted">no class assigned</span>';
-        }
-      },
-      {
-        h: `Grade ${g} groups &rarr; teacher`, cell: (r) => {
-          const mine = S.assignments.filter((a) => a.SubjectID === r.SubjectID && a.Group && Number(a.Grade) === g).sort((a, b) => natCompare(a.Group, b.Group));
-          return mine.map((a) => `<span class="chip" title="${esc(teacherName(a.TeacherCode))}">${esc(a.Group === WHOLE_GRADE_GROUP ? 'whole grade' : a.Group)} &rarr; ${esc(a.TeacherCode)}${a.Venue ? ' @ ' + esc(a.Venue) : ''}</span>`).join(' ') || '<span class="muted">no groups</span>';
+        h: 'Teachers and venues', cell: (r) => {
+          const mine = S.assignments.filter((a) => a.SubjectID === r.SubjectID && ((a.Class && !a.Group && gradeOfClass(normalizeClassId(a.Class, classIds)) === g) || (a.Group && Number(a.Grade) === g)));
+          const label = (a) => (a.Group === WHOLE_GRADE_GROUP ? 'Whole grade' : a.Group ? 'Group ' + a.Group : normalizeClassId(a.Class, classIds));
+          mine.sort((a, b) => (a.Group ? 1 : 0) - (b.Group ? 1 : 0) || natCompare(a.Class || a.Group, b.Class || b.Group));
+          if (!mine.length) return '<span class="muted">not assigned</span>';
+          return `<div class="asg-list">${mine.map((a) => isAdmin()
+            ? `<div class="asg-row"><span class="chip">${esc(label(a))}</span>
+                <select class="cell-input asg-t" data-id="${esc(a.id)}" aria-label="Teacher">${options(teacherOptions(), a.TeacherCode)}</select>
+                <select class="cell-input asg-v" data-id="${esc(a.id)}" aria-label="Venue">${options(assignVenueOptions(a.Venue || ''), a.Venue || '', { blank: '- default -' })}</select>
+                <button type="button" class="btn btn-sm" data-act="stu" data-id="${esc(a.id)}" title="Students">${assignmentStudentCount(a)}</button>
+                <button type="button" class="btn btn-sm btn-danger-ghost" data-act="rm" data-id="${esc(a.id)}" aria-label="Remove">&times;</button></div>`
+            : `<div class="asg-row"><span class="chip" title="${esc(teacherName(a.TeacherCode))}">${esc(label(a))} &rarr; ${esc(a.TeacherCode)}${a.Venue ? ' @ ' + esc(a.Venue) : ''}</span></div>`).join('')}</div>`;
         }
       },
       {
@@ -2234,6 +2308,7 @@ function openSubjectAssign(subjectId, grade) {
               (c.studentsByClass[cid] || []).forEach((st) => {
                 if ((st.EnrolledSubjects || {})[sub.Name] !== undefined) return;
                 if (st.IntensiveEnglish && Number(st.Grade) <= 9 && IE_REMOVED.includes(sub.Name)) { skipped++; return; }
+                if (trackSibling(st, sub.Name) || !classOffered(sub, st.Class)) return;
                 ops.push({ type: 'merge', col: COL.students, id: docId(st.StudentID), data: { EnrolledSubjects: { ...(st.EnrolledSubjects || {}), [sub.Name]: defaultGroupFor(sub) } } });
                 enrolled++;
               });
@@ -3002,7 +3077,7 @@ function openExamStudents(id) {
       <div class="table-wrap"><table class="data"><thead><tr><th class="num">#</th><th>StudentID</th><th>Name</th><th>Class</th><th>Group</th><th class="admin-only"></th></tr></thead><tbody id="es-body"></tbody></table></div>
       <div class="es-inv"><h3>Invigilation</h3>${(e.InvigilatorTeacherCodes || []).length ? `<ul class="inv-list">${[...e.InvigilatorTeacherCodes].sort(natCompare).map((k) => `<li><b>${esc(fullName(k))}</b> <span class="muted">${esc(k)}</span></li>`).join('')}</ul>` : '<p class="muted">No invigilators assigned yet.</p>'}</div>`,
     footer: [
-      { label: 'Print list', onClick: () => { printHtml(studentListSheet(sorted(), title, sub, { invigilators: e.InvigilatorTeacherCodes || [] })); return false; } },
+      { label: 'Print list', onClick: () => { previewStudentList(sorted(), title, sub, { invigilators: e.InvigilatorTeacherCodes || [] }); return false; } },
       { label: 'CSV', onClick: () => { csvStudents(sorted(), `exam-students-${slug(id)}`, null, { title, invigilators: e.InvigilatorTeacherCodes || [] }); return false; } },
       { label: 'Close' },
       { label: 'Save list', kind: 'primary', id: 'es-save', onClick: async () => {
@@ -3735,7 +3810,7 @@ function exportsBuild() {
   $('#xc-value', root).addEventListener('change', (e) => { EX.batch.value = e.target.value; exportsRefresh(); });
 
   bindActions(root, {
-    'xa-print': () => { const x = exportList(); printHtml(studentListSheet(x.list, x.title, x.subtitle, { extra: x.extra, subject: x.subject, group: x.group, invigilators: x.invigilators })); },
+    'xa-print': () => { const x = exportList(); previewStudentList(x.list, x.title, x.subtitle, { extra: x.extra, subject: x.subject, group: x.group, invigilators: x.invigilators }); },
     'xa-csv': () => { const x = exportList(); csvStudents(x.list, 'student-list', x.extra, { subject: x.subject, group: x.group, invigilators: x.invigilators, title: x.title }); },
     'xb-print': () => { if (EX.teacher) printHtml(teacherSheetHtml(EX.teacher)); else toast('Choose a teacher first.', 'error'); },
     'xb-csv': () => { if (EX.teacher) csvTeacher(EX.teacher); else toast('Choose a teacher first.', 'error'); },
@@ -4255,7 +4330,7 @@ function homeBuild() {
 
 function homeRefresh() {
   const body = $('#home-body');
-  const tabs = TAB_DEFS.filter((t) => t.id !== 'home' && tabAllowed(t.id));
+  const tabs = orderedTabs().filter((t) => t.id !== 'home' && tabAllowed(t.id));
   const who = isAdmin() ? 'Admin' : UI.teacher ? fullName(UI.teacher.code) : '';
   const tile = (t) => { const [n] = homeTileInfo(t.id); return `<button type="button" class="tile ${t.who === 'admin' ? 'tile-admin' : ''}" data-act="go" data-tab="${t.id}">${iconSvg(t.id)}<span class="tile-title">${esc(tabLabel(t))}</span><span class="tile-n">${esc(n)}</span></button>`; };
   const pub = tabs.filter((t) => t.who !== 'admin');
@@ -4281,6 +4356,9 @@ function settingsBuild() {
   root.innerHTML = '<div id="st-body"></div>';
   bindActions(root, {
     'logo-pick': () => $('#st-logo-file', root).click(),
+    'tab-up': (t) => moveTab(t.dataset.id, -1),
+    'tab-down': (t) => moveTab(t.dataset.id, 1),
+    'tab-reset': async () => { try { await saveTabSettings({ TabOrder: [] }); toast('Original order restored.', 'success', 1800); } catch (e) { /* reported */ } },
     'logo-clear': async () => { try { await saveDoc('settings', 'branding', { LogoDataUrl: '', SchoolName: brand().name, SchoolSub: brand().sub }); toast('Logo removed. The app icon is used instead.', 'success'); } catch (e) { /* reported */ } },
     'brand-save': async () => {
       const b = brand();
@@ -4304,8 +4382,16 @@ function settingsBuild() {
     if (!cb) return;
     const hidden = hiddenTabs();
     if (cb.checked) hidden.delete(cb.dataset.tabvis); else hidden.add(cb.dataset.tabvis);
-    try { await saveDoc('settings', 'app', { HiddenTabs: [...hidden].sort() }); toast('Tab visibility saved.', 'success', 2200); } catch (err) { cb.checked = !cb.checked; }
+    try { await saveTabSettings({ HiddenTabs: [...hidden].sort() }); toast('Saved.', 'success', 1800); } catch (err) { cb.checked = !cb.checked; }
   });
+}
+
+async function moveTab(id, dir) {
+  const ids = orderedTabs().filter((t) => t.id !== 'home').map((t) => t.id);
+  const i = ids.indexOf(id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  try { await saveTabSettings({ TabOrder: ids }); } catch (e) { /* reported */ }
 }
 
 /** Shrinks the chosen picture to at most 300 px so it fits comfortably in one database document. */
@@ -4334,8 +4420,10 @@ function resizeLogo(file) {
 function settingsRefresh() {
   const hidden = hiddenTabs();
   const b = brand();
-  const rows = TAB_DEFS.filter((t) => t.hideable).map((t) => `<label class="check set-row"><input type="checkbox" data-tabvis="${t.id}" ${hidden.has(t.id) ? '' : 'checked'}>
-    <span><b>${esc(t.id === 'timetable' ? 'Timetable (My timetable for teachers)' : t.label)}</b></span></label>`).join('');
+  const tl = orderedTabs().filter((t) => t.id !== 'home');
+  const rows = tl.map((t, i) => `<div class="set-row tab-row">
+    <span class="tab-move"><button type="button" class="btn btn-sm" data-act="tab-up" data-id="${t.id}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>&uarr;</button><button type="button" class="btn btn-sm" data-act="tab-down" data-id="${t.id}" aria-label="Move down" ${i === tl.length - 1 ? 'disabled' : ''}>&darr;</button></span>
+    ${t.hideable ? `<label class="check"><input type="checkbox" data-tabvis="${t.id}" ${hidden.has(t.id) ? '' : 'checked'}> <b>${esc(t.id === 'timetable' ? 'Timetable (My timetable for teachers)' : t.id === 'mysubjects' ? 'My subjects (By teacher for admin)' : t.label)}</b></label>` : `<span class="tab-fixed"><b>${esc(t.label)}</b> <small class="muted">admin</small></span>`}</div>`).join('');
   if (document.activeElement && document.activeElement.id && /^st-(name|sub)$/.test(document.activeElement.id)) return;   // do not wipe what is being typed
   $('#st-body').innerHTML = `
     <div class="panel"><h2>Logo and name</h2>
@@ -4347,7 +4435,8 @@ function settingsRefresh() {
           <div><button type="button" class="btn" data-act="brand-save">Save name</button></div>
         </div></div></div>
     <div class="panel"><h2>Tabs</h2>
-      <div class="set-list">${rows}</div></div>`;
+      <div class="set-list">${rows}</div>
+      <div class="btn-row"><button type="button" class="btn btn-sm" data-act="tab-reset">Reset order</button></div></div>`;
 }
 
 /* =====================================================================
@@ -4449,9 +4538,22 @@ async function msAdd() {
   }
   try {
     for (const data of items) await saveAs('assignments', code, assignmentDocId(data), data);
-    toast(`${sub.Name} added: ${items.map((d) => d.Class ? d.Class : d.Group === WHOLE_GRADE_GROUP ? 'whole grade ' + d.Grade : 'group ' + d.Group).join(', ')}.`, 'success');
+    const where = items.map((d) => d.Class ? d.Class : d.Group === WHOLE_GRADE_GROUP ? 'whole grade ' + d.Grade : 'group ' + d.Group).join(', ');
+    let extraMsg = '';
+    const whole = items[0].Group === WHOLE_GRADE_GROUP;
+    const track = isTrackSubject(grade, sub.Name);
+    if (f.mode === 'class' && !track) {
+      const { ops, skipped } = classEnrolOps(sub, items.map((d) => d.Class));
+      if (ops.length) await enrolStudents(code, ops, `${sub.Name} ${where}: ${ops.length} student(s) enrolled automatically`);
+      extraMsg = ` ${ops.length} student(s) enrolled${skipped ? `, ${skipped} Intensive English skipped` : ''}.`;
+    }
+    toast(`${sub.Name} added: ${where}.${extraMsg}`, 'success', 5000);
     f.group = '';
     msRefresh();
+    if (!whole && (f.mode === 'group' || track)) {
+      const made = S.assignments.find((x) => x.id === docId(assignmentDocId(items[0])));
+      if (made) openEnrolModal(made.id);
+    }
   } catch (e) { /* reported */ }
 }
 
@@ -4460,6 +4562,33 @@ async function msAdd() {
  * (a class subject: the students of that class). Students taken by another teacher's group, students of a class
  * with its own class teacher for this subject, and Intensive English students who cannot take the subject are shown but locked.
  */
+/** The other choice of the same track (for example Iqra' for Quran) that a student already takes, or ''. */
+function trackSibling(st, subName) {
+  const c = ctx();
+  const req = requirementsFor(Number(st.Grade), effectiveStream(st, c.classById[st.Class]), !!st.IntensiveEnglish);
+  const slot = req.slots.find((sl) => sl.options.includes(subName));
+  if (!slot) return '';
+  return slot.options.find((o) => o !== subName && (st.EnrolledSubjects || {})[o] !== undefined) || '';
+}
+/** True when the subject is one choice of a track or elective slot, so a student takes only one of them. */
+const isTrackSubject = (grade, subName) => [STREAM.LOWER, STREAM.SCIENCE, STREAM.HUMANITIES]
+  .some((s) => requirementsFor(grade, s).slots.some((sl) => sl.options.includes(subName)));
+/** Enrolment operations that put every student of the classes into a subject (skips students who already chose another track). */
+function classEnrolOps(sub, classIdList) {
+  const c = ctx();
+  const group = defaultGroupFor(sub);
+  const ops = [];
+  let skipped = 0;
+  classIdList.forEach((cid) => (c.studentsByClass[cid] || []).forEach((st) => {
+    if ((st.EnrolledSubjects || {})[sub.Name] !== undefined) return;
+    if (st.IntensiveEnglish && Number(st.Grade) <= 9 && IE_REMOVED.includes(sub.Name)) { skipped++; return; }
+    if (!st.IntensiveEnglish && IE_SUBJECTS.includes(sub.Name)) return;
+    if (!classOffered(sub, st.Class) || trackSibling(st, sub.Name)) return;
+    ops.push({ id: st.StudentID, sub: sub.Name, group });
+  }));
+  return { ops, skipped };
+}
+
 function openEnrolModal(assignmentId) {
   const a = S.assignments.find((x) => x.id === assignmentId);
   const c = ctx();
@@ -4481,7 +4610,7 @@ function openEnrolModal(assignmentId) {
     if (cur !== undefined && cur !== group && !isAdmin()) return `Already in group ${cur}`;
     return '';
   };
-  const rows = cand.map((st) => ({ st, locked: lock(st), on: (st.EnrolledSubjects || {})[sub.Name] === group }));
+  const rows = cand.map((st) => { const locked = lock(st); const on = (st.EnrolledSubjects || {})[sub.Name] === group; return { st, locked, on, sib: !locked && !on ? trackSibling(st, sub.Name) : '' }; });
   const classesIn = uniq(cand.map((x) => x.Class));
   const m = openModal({
     title: `Students - ${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' group ' + group}`, wide: true,
@@ -4489,24 +4618,25 @@ function openEnrolModal(assignmentId) {
         ${classesIn.length > 1 ? `<select id="en-cls" class="cell-input" aria-label="Class">${options(classesIn, '', { blank: 'All classes' })}</select>` : ''}
         <button type="button" class="btn btn-sm" data-en="all">Tick shown</button><button type="button" class="btn btn-sm" data-en="none">Untick shown</button>
         <span class="muted" id="en-n"></span></div>
-      <div class="en-list" id="en-list">${rows.map(({ st, locked, on }) => `<label class="check en-row ${locked ? 'muted' : ''}" data-id="${esc(st.StudentID)}" data-cls="${esc(st.Class)}" data-s="${esc((st.Name + ' ' + st.StudentID).toLowerCase())}">
-        <input type="checkbox" data-sid="${esc(st.StudentID)}" ${on ? 'checked' : ''} ${locked ? 'disabled' : ''}> <b>${esc(st.Name)}</b> <small class="muted">${esc(st.StudentID)} &middot; ${esc(st.Class)}${locked ? ' &middot; ' + esc(locked) : ''}</small></label>`).join('') || '<p class="empty">There are no students in this grade.</p>'}</div>`,
+      <div class="en-list" id="en-list">${rows.map(({ st, locked, on, sib }) => `<label class="check en-row ${locked ? 'muted' : ''}" data-id="${esc(st.StudentID)}" data-cls="${esc(st.Class)}" data-s="${esc((st.Name + ' ' + st.StudentID).toLowerCase())}">
+        <input type="checkbox" data-sid="${esc(st.StudentID)}" ${on ? 'checked' : ''} ${locked ? 'disabled' : ''}> <b>${esc(st.Name)}</b> <small class="muted">${esc(st.StudentID)} &middot; ${esc(st.Class)}${locked ? ' &middot; ' + esc(locked) : ''}${sib ? ` &middot; now in <b>${esc(sib)}</b>, tick to switch to ${esc(sub.Name)}` : ''}</small></label>`).join('') || '<p class="empty">There are no students in this grade.</p>'}</div>`,
     footer: [
       { label: 'Cancel' },
       {
         label: 'Save students', kind: 'primary',
         onClick: async () => {
           const ops = [];
-          rows.forEach(({ st, locked, on }) => {
+          rows.forEach(({ st, locked, on, sib }) => {
             if (locked) return;
             const now = $(`[data-sid="${CSS.escape(st.StudentID)}"]`, m.el).checked;
-            if (now && !on) ops.push({ id: st.StudentID, sub: sub.Name, group });
+            if (now && !on) ops.push({ id: st.StudentID, sub: sub.Name, group, ...(sib ? { replace: sib } : {}) });
             else if (!now && on) ops.push({ id: st.StudentID, sub: sub.Name, group: null });
           });
           if (!ops.length) { toast('No change to save.', 'info'); return true; }
-          const added = ops.filter((o) => o.group).length, removed = ops.length - added;
-          await enrolStudents(a.TeacherCode, ops, `${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' group ' + group}: ${added} added, ${removed} removed`);
-          toast(`${added} student(s) added, ${removed} removed.`, 'success');
+          const switched = ops.filter((o) => o.replace).length;
+          const added = ops.filter((o) => o.group).length - switched, removed = ops.length - ops.filter((o) => o.group).length;
+          await enrolStudents(a.TeacherCode, ops, `${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' group ' + group}: ${added} added, ${switched} switched track, ${removed} removed`);
+          toast(`${added} added${switched ? `, ${switched} switched track` : ''}, ${removed} removed.`, 'success');
           return true;
         }
       }
@@ -4549,7 +4679,8 @@ async function msRemove(id) {
   try {
     await removeAs('assignments', a.TeacherCode, a.id, { TeacherCode: a.TeacherCode, SubjectID: a.SubjectID, Grade: a.Grade, Class: a.Class || '', Group: a.Group || '', Venue: a.Venue || '', Notes: a.Notes || '', Removed: true });
     toast('Removed.', 'success');
-    msRefresh();
+    if (UI.built.has('mysubjects')) msRefresh();
+    if (UI.built.has('subjects')) subjectsRefresh();
   } catch (e) { /* reported */ }
 }
 

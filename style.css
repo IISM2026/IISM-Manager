@@ -736,3 +736,19 @@ table.cal-list tr[data-act] { cursor: pointer; }
 .sa-grow { display: flex; gap: 8px; margin-bottom: 6px; }
 .sa-grow .sa-g { width: 120px; }
 .sa-grow .sa-gt { flex: 1; }
+
+/* Subjects list: edit teacher and venue in place */
+.asg-list { display: grid; gap: 4px; min-width: 330px; }
+.asg-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.asg-row .chip { min-width: 70px; text-align: center; }
+.asg-row .asg-t { width: 120px; }
+.asg-row .asg-v { width: 150px; }
+
+/* Name list preview */
+.pv-wrap { max-height: 60vh; overflow: auto; }
+.pv-sec td { background: var(--soft, #eef3f1); }
+
+/* Settings: arrange tabs */
+.tab-row { align-items: center; }
+.tab-move { display: inline-flex; gap: 4px; }
+.tab-fixed { padding: 2px 0; }
