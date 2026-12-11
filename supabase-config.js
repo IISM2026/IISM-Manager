@@ -7,9 +7,9 @@
    Supabase > Connect (or Project Settings > API Keys)
    ===================================================================== */
 
-export const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
-export const SUPABASE_PUBLISHABLE_KEY = 'YOUR-SUPABASE-PUBLISHABLE-KEY';   // starts with sb_publishable_
-export const ADMIN_EMAIL = 'your-admin-email@gmail.com';
+export const SUPABASE_URL = 'https://vgajgvihoouqcsgejcsw.supabase.co';
+export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_bAkjyiNhC3eCwlZsE10rqw_xjWw72CX';   // starts with sb_publishable_
+export const ADMIN_EMAIL = 'ahmadthesecretary@gmail.com';
 
 /* ============ END OF EDITABLE BLOCK ============ */
 
