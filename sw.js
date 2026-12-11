@@ -5,7 +5,7 @@
    - Database and sign-in traffic is never touched here; data-layer.js keeps its own offline copy.
    Bump CACHE_VERSION if you ever need to force every device to drop its old copy. */
 
-const CACHE_VERSION = 'iism-sb-1';
+const CACHE_VERSION = 'iism-sb-2';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './sample-data.js',
   './supabase-config.js', './data-layer.js', './manifest.webmanifest',

@@ -265,7 +265,7 @@ const UI = {
   f: {                  // persistent filters
     students: { q: '', cls: '', grade: '', stream: '', subject: '', group: '', status: '', sort: 'class', page: 1, show: false, view: '' },
     teachers: { q: '', sort: 'code', show: false, view: 'cards' },
-    mysubjects: { grade: '', subject: '', mode: 'class', group: '' },
+    mysubjects: { grade: '', subject: '', mode: 'class', group: '', as: '' },
     staff: { q: '', role: '' },
     assignments: { q: '', teacher: '', subject: '', grade: '' },
     exams: { q: '', grade: '', subject: '', date: '', venue: '' },
@@ -607,12 +607,12 @@ const TAB_DEFS = [
 ];
 const tabDef = (id) => TAB_DEFS.find((t) => t.id === id);
 const hiddenTabs = () => new Set(((S.settings.find((d) => d._id === 'app') || {}).HiddenTabs) || []);
-const tabLabel = (t) => (t.id === 'timetable' && !isAdmin() ? 'My timetable' : t.label);
+const tabLabel = (t) => (t.id === 'timetable' && !isAdmin() ? 'My timetable' : t.id === 'mysubjects' && isAdmin() ? 'By teacher' : t.label);
 
 function tabAllowed(id) {
   const t = tabDef(id);
   if (!t || !VIEWS[id]) return false;
-  if (isAdmin()) return id !== 'mysubjects';          // the admin edits assignments in Subjects instead
+  if (isAdmin()) return true;
   if (t.who === 'admin') return false;
   if (t.who === 'teacher' && !UI.teacher) return false;
   return !(t.hideable && hiddenTabs().has(id));
@@ -1272,7 +1272,8 @@ function openTeacherDetail(code) {
       <table class="data"><thead><tr><th>Date</th><th>Time</th><th>Exam</th><th>Venue</th></tr></thead><tbody>
       ${duties.map((e) => `<tr><td>${esc(fmtDate(e.Date))}</td><td>${esc(e.StartTime)}-${esc(e.EndTime)}</td><td>${esc(subjectName(e.SubjectID))} ${esc(e.PaperName)} (G${e.Grade})</td><td>${esc((c.venueById[e.VenueID] || {}).Name || e.VenueID)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No invigilation duties.</td></tr>'}</tbody></table>`,
     footer: [
-      { label: 'Print schedule', kind: 'primary', onClick: () => { printHtml(teacherSheetHtml(code)); return false; } },
+      ...(isAdmin() ? [{ label: 'Assign subjects', kind: 'primary', onClick: () => { UI.f.mysubjects.as = code; UI.f.mysubjects.subject = ''; showTab('mysubjects'); return true; } }] : []),
+      { label: 'Print schedule', kind: isAdmin() ? '' : 'primary', onClick: () => { printHtml(teacherSheetHtml(code)); return false; } },
       { label: 'Print timetable', onClick: () => { printHtml(timetableSheetHtml([code]), { orientation: 'landscape' }); return false; } },
       { label: 'Download CSV', onClick: () => { csvTeacher(code); return false; } },
       { label: 'Close' }
@@ -4224,7 +4225,7 @@ function homeTileInfo(id) {
   const info = {
     students: [`${S.students.length} students`],
     teachers: [`${teachingStaff().length} teachers`],
-    mysubjects: [`${mine} assigned to you`],
+    mysubjects: [isAdmin() ? `${S.assignments.length} assignments` : `${mine} assigned to you`],
     timetable: isAdmin()
       ? [`${uniq(S.timetable.map((s) => s.TeacherCode)).length} teacher(s) placed`]
       : [`${myTimetableCount()} lesson(s) placed`],
@@ -4359,7 +4360,8 @@ function mySubjectsBuild() {
   root.innerHTML = '<div id="ms-body"></div>';
   root.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'ms-grade') { f.grade = t.value; f.subject = ''; msRefresh(); }
+    if (t.id === 'ms-teacher') { f.as = t.value; msRefresh(); }
+    else if (t.id === 'ms-grade') { f.grade = t.value; f.subject = ''; msRefresh(); }
     else if (t.id === 'ms-subject') { f.subject = t.value; const sb = ctx().subjectById[t.value]; f.mode = subjectIsWholeGrade(sb) ? 'whole' : (f.mode === 'whole' ? 'class' : f.mode); msRefresh(); }
     else if (t.name === 'ms-mode') { f.mode = t.value; msRefresh(); }
     else if (t.dataset && t.dataset.msVenue) { msSetVenue(t.dataset.msVenue, t.value); }
@@ -4379,9 +4381,11 @@ function msRefresh() {
     body.innerHTML = `<div class="start-prompt"><h2>Teacher sign in needed</h2><button type="button" class="btn btn-primary" data-act="login">Teacher sign in</button></div>`;
     return;
   }
-  const code = UI.teacher ? UI.teacher.code : '';
   const f = UI.f.mysubjects;
+  const code = isAdmin() ? f.as : (UI.teacher ? UI.teacher.code : '');
   const c = ctx();
+  const picker = isAdmin() ? `<div class="panel"><label class="lbl" for="ms-teacher">Teacher</label><select id="ms-teacher" class="cell-input">${options(teacherOptions().map((o) => ({ value: o.value, label: `${o.value} - ${fullName(o.value)}` })), code, { blank: '- choose a teacher -' })}</select></div>` : '';
+  if (isAdmin() && !code) { body.innerHTML = picker; return; }
   const mine = S.assignments.filter((a) => a.TeacherCode === code).sort((a, b) => natCompare(a.SubjectID, b.SubjectID) || natCompare(a.Grade, b.Grade) || natCompare(a.Class || a.Group, b.Class || b.Group));
   const grades = gradeList();
   const subs = f.grade ? offeredSubjects(f.grade) : [];
@@ -4402,7 +4406,7 @@ function msRefresh() {
     }
   }
   const active = document.activeElement && document.activeElement.id;
-  body.innerHTML = `
+  body.innerHTML = `${picker}
     <div class="panel"><h2>${esc(fullName(code))} <small class="muted">${esc(code)}</small></h2>
       <div class="form-grid">
         <div><label class="lbl" for="ms-grade">Grade</label><select id="ms-grade" class="cell-input">${options(grades.map((g) => ({ value: g, label: `Grade ${g}` })), f.grade, { blank: '- choose -' })}</select></div>
@@ -4410,9 +4414,9 @@ function msRefresh() {
         ${sub ? `<div class="full seg"><label class="check"><input type="radio" name="ms-mode" value="class" ${f.mode === 'class' ? 'checked' : ''}> Whole class</label><label class="check"><input type="radio" name="ms-mode" value="group" ${f.mode === 'group' ? 'checked' : ''}> No class: grade group</label><label class="check"><input type="radio" name="ms-mode" value="whole" ${f.mode === 'whole' ? 'checked' : ''}> Whole grade (for example PE)</label></div>${pick}
         <div><label class="lbl" for="ms-venue">Venue (optional)</label><select id="ms-venue" class="cell-input">${options(assignVenueOptions(''), '', { blank: '- default (the class room) -' })}</select></div>
         <div><label class="lbl" for="ms-notes">Notes</label><input id="ms-notes" class="cell-input" placeholder="optional"></div>
-        <div class="full"><button type="button" class="btn btn-primary" data-act="add">Add to my subjects</button></div>` : ''}
+        <div class="full"><button type="button" class="btn btn-primary" data-act="add">${isAdmin() ? "Add subject" : "Add to my subjects"}</button></div>` : ''}
       </div></div>
-    <div class="panel"><h2>My subjects (${mine.length})</h2>
+    <div class="panel"><h2>${isAdmin() ? 'Subjects' : 'My subjects'} (${mine.length})</h2>
       <div class="table-wrap"><table class="data"><thead><tr><th>Subject</th><th>Grade</th><th>Class / group</th><th>Venue</th><th class="num">Students</th><th></th></tr></thead><tbody>
       ${mine.map((a) => `<tr><td><b>${esc(a.SubjectID)}</b> <small class="muted">${esc(subjectName(a.SubjectID))}</small></td><td>${esc(a.Grade || gradeOfClass(normalizeClassId(a.Class, classIds)) || '')}</td><td>${esc(a.Class ? `Class ${a.Class}` : a.Group === WHOLE_GRADE_GROUP ? 'Whole grade' : `Group ${a.Group}`)}</td>
         <td><select class="cell-input" data-ms-venue="${esc(a.id)}" aria-label="Venue">${options(assignVenueOptions(a.Venue || ''), a.Venue || '', { blank: '- default -' })}</select></td>
@@ -4421,9 +4425,9 @@ function msRefresh() {
 }
 
 async function msAdd() {
-  const code = UI.teacher && UI.teacher.code;
-  if (!code) { toast('Sign in as a teacher first.', 'error'); return; }
   const f = UI.f.mysubjects;
+  const code = isAdmin() ? f.as : (UI.teacher && UI.teacher.code);
+  if (!code) { toast(isAdmin() ? 'Choose a teacher.' : 'Sign in as a teacher first.', 'error'); return; }
   const c = ctx();
   const sub = c.subjectById[f.subject];
   if (!sub) { toast('Choose a grade and a subject.', 'error'); return; }
@@ -4532,7 +4536,7 @@ function openEnrolModal(assignmentId) {
 
 async function msSetVenue(id, venue) {
   const a = S.assignments.find((x) => x.id === id);
-  if (!a || !UI.teacher) return;
+  if (!a || (!UI.teacher && !isAdmin())) return;
   const data = { TeacherCode: a.TeacherCode, SubjectID: a.SubjectID, Grade: a.Grade, Class: a.Class || '', Group: a.Group || '', Venue: venue, Notes: a.Notes || '' };
   try { await saveAs('assignments', a.TeacherCode, a.id, data); toast('Venue saved.', 'success', 1800); } catch (e) { /* reported */ }
 }
@@ -4540,7 +4544,7 @@ async function msSetVenue(id, venue) {
 async function msRemove(id) {
   const a = S.assignments.find((x) => x.id === id);
   if (!a) return;
-  const ok = await confirmDialog(`Remove ${esc(a.SubjectID)} ${esc(a.Class ? 'class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'whole grade' : 'group ' + a.Group)} from your subjects? Students stay enrolled.`, { danger: true, okLabel: 'Remove' });
+  const ok = await confirmDialog(`Remove ${esc(a.SubjectID)} ${esc(a.Class ? 'class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'whole grade' : 'group ' + a.Group)} from the subjects? Students stay enrolled.`, { danger: true, okLabel: 'Remove' });
   if (!ok) return;
   try {
     await removeAs('assignments', a.TeacherCode, a.id, { TeacherCode: a.TeacherCode, SubjectID: a.SubjectID, Grade: a.Grade, Class: a.Class || '', Group: a.Group || '', Venue: a.Venue || '', Notes: a.Notes || '', Removed: true });
