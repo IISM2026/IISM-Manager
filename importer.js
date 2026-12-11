@@ -1,443 +1,439 @@
-// Pure-JS CSV and Excel (.xlsx) Importer (no external build or CDN required)
+/* =====================================================================
+   importer.js
+   CSV / Excel bulk-import logic (DOM-free, database-free).
+   Works with a SheetJS workbook (XLSX.read(...)) so a whole multi-sheet
+   school workbook - or a single CSV - can be imported in one click.
+
+   parseWorkbook(XLSX, wb)           -> parsed tables
+   buildImportPlan(parsed, existing) -> { ops, deletes, summary, warnings }
+   ===================================================================== */
 
 import {
-  parseCsv,
-  normalizeClassId,
-  normalizeStream,
-  gradeFromClass,
-  sectionFromClass,
-  defaultOfferedGrades
+  DEFAULT_SUBJECTS, STREAM, loose, docId, uniq, normalizeClassId, gradeOfClass, sectionOfClass,
+  normalizeGroupCode, parseDateLoose, enrolmentFromString, natCompare
 } from './rules-engine.js';
 
-function readUint16(view, offset) {
-  return view.getUint16(offset, true);
-}
+/* ---------- Header aliases ---------- */
 
-function readUint32(view, offset) {
-  return view.getUint32(offset, true);
-}
-
-async function inflateRaw(compressedBytes) {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Your browser does not support built-in XLSX decompression. Export sheets as CSV instead.');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  writer.write(compressedBytes);
-  writer.close();
-  const buf = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(buf);
-}
-
-async function unzipXlsx(arrayBuffer) {
-  const bytes = new Uint8Array(arrayBuffer);
-  const view = new DataView(arrayBuffer);
-  const decoder = new TextDecoder('utf-8');
-
-  // Locate End of Central Directory (signature 0x06054b50)
-  let eocdOffset = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-    if (readUint32(view, i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) throw new Error('Invalid .xlsx file (missing ZIP directory).');
-
-  const cdCount = readUint16(view, eocdOffset + 10);
-  const cdOffset = readUint32(view, eocdOffset + 16);
-
-  const files = new Map();
-  let ptr = cdOffset;
-  for (let i = 0; i < cdCount; i++) {
-    if (readUint32(view, ptr) !== 0x02014b50) break;
-    const method = readUint16(view, ptr + 10);
-    const compSize = readUint32(view, ptr + 20);
-    const nameLen = readUint16(view, ptr + 28);
-    const extraLen = readUint16(view, ptr + 30);
-    const commentLen = readUint16(view, ptr + 32);
-    const localOffset = readUint32(view, ptr + 42);
-    const fileName = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
-    ptr += 46 + nameLen + extraLen + commentLen;
-
-    if (readUint32(view, localOffset) !== 0x04034b50) continue;
-    const lNameLen = readUint16(view, localOffset + 26);
-    const lExtraLen = readUint16(view, localOffset + 28);
-    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
-    const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
-
-    let outBytes;
-    if (method === 0) {
-      outBytes = rawSlice;
-    } else if (method === 8) {
-      outBytes = await inflateRaw(rawSlice);
-    } else {
-      continue;
-    }
-    files.set(fileName, decoder.decode(outBytes));
-  }
-  return files;
-}
-
-function colRefToIndex(ref) {
-  const letters = String(ref || '').replace(/[0-9]/g, '').toUpperCase();
-  let idx = 0;
-  for (let i = 0; i < letters.length; i++) {
-    idx = idx * 26 + (letters.charCodeAt(i) - 64);
-  }
-  return Math.max(0, idx - 1);
-}
-
-function parseXml(xmlText) {
-  return new DOMParser().parseFromString(xmlText, 'application/xml');
-}
-
-export async function readXlsxSheets(arrayBuffer) {
-  const files = await unzipXlsx(arrayBuffer);
-  const sharedStrings = [];
-  if (files.has('xl/sharedStrings.xml')) {
-    const ssDoc = parseXml(files.get('xl/sharedStrings.xml'));
-    const sis = ssDoc.getElementsByTagName('si');
-    for (let i = 0; i < sis.length; i++) {
-      const ts = sis[i].getElementsByTagName('t');
-      let text = '';
-      for (let j = 0; j < ts.length; j++) text += ts[j].textContent || '';
-      sharedStrings.push(text);
-    }
-  }
-
-  const relMap = new Map();
-  if (files.has('xl/_rels/workbook.xml.rels')) {
-    const relDoc = parseXml(files.get('xl/_rels/workbook.xml.rels'));
-    const rels = relDoc.getElementsByTagName('Relationship');
-    for (let i = 0; i < rels.length; i++) {
-      relMap.set(rels[i].getAttribute('Id'), rels[i].getAttribute('Target'));
-    }
-  }
-
-  const sheets = {};
-  const wbDoc = parseXml(files.get('xl/workbook.xml'));
-  const sheetNodes = wbDoc.getElementsByTagName('sheet');
-  for (let i = 0; i < sheetNodes.length; i++) {
-    const sNode = sheetNodes[i];
-    const name = sNode.getAttribute('name');
-    const rId = sNode.getAttribute('r:id') || sNode.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
-    let target = (relMap.get(rId) || '').replace(/^\/+/, '');
-    if (!target.startsWith('xl/')) target = 'xl/' + target;
-    const sheetXml = files.get(target);
-    if (!sheetXml) continue;
-
-    const sDoc = parseXml(sheetXml);
-    const rowNodes = sDoc.getElementsByTagName('row');
-    const rows = [];
-    for (let r = 0; r < rowNodes.length; r++) {
-      const cells = rowNodes[r].getElementsByTagName('c');
-      const rowArr = [];
-      for (let c = 0; c < cells.length; c++) {
-        const cell = cells[c];
-        const colIdx = colRefToIndex(cell.getAttribute('r'));
-        while (rowArr.length <= colIdx) rowArr.push('');
-        const t = cell.getAttribute('t');
-        let val = '';
-        if (t === 's') {
-          const vNode = cell.getElementsByTagName('v')[0];
-          const idx = vNode ? parseInt(vNode.textContent, 10) : -1;
-          val = idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx] : '';
-        } else if (t === 'inlineStr') {
-          const tNodes = cell.getElementsByTagName('t');
-          for (let k = 0; k < tNodes.length; k++) val += tNodes[k].textContent || '';
-        } else {
-          const vNode = cell.getElementsByTagName('v')[0];
-          val = vNode ? vNode.textContent || '' : '';
-        }
-        rowArr[colIdx] = val;
-      }
-      if (rowArr.some((x) => String(x).trim() !== '')) {
-        rows.push(rowArr);
-      }
-    }
-    sheets[name] = rows;
-  }
-  return sheets;
-}
-
-const DEFAULT_SUBJECT_IDS = {
-  "Quran": "QUR",
-  "Iqra'": "IQR",
-  "Tahfiz": "TAH",
-  "Islamic Studies": "ISL",
-  "Islamic History": "ISH",
-  "Mathematics": "MAT",
-  "Science": "SCI",
-  "ICT": "ICT",
-  "IE - Grammar": "IEG",
-  "IE - Listening": "IEL",
-  "IE - Reading": "IER",
-  "Biology": "BIO",
-  "Chemistry": "CHM",
-  "Physics": "PHY",
-  "Environmental Management": "EVM",
-  "Geography": "GEO",
-  "History": "HIS",
-  "Arabic Foreign Language": "ARA",
-  "Malay Non Native": "MNN",
-  "Malay Native": "MNV",
-  "French": "FRE",
-  "English First Language": "ENG1",
-  "English Second Language": "ENG2",
-  "Business Studies": "BUS",
-  "Accounting": "ACC",
-  "Add Math": "AMM",
-  "Art": "ART",
-  "Physical Education": "PE"
+const ALIASES = {
+  name: 'Name', fullname: 'Name', studentname: 'Name', teachername: 'Name', staffname: 'Name',
+  teacherid: 'TeacherID', staffid: 'TeacherID',
+  role: 'Role', position: 'Role',
+  teachercode: 'TeacherCode', code: 'TeacherCode', staffcode: 'TeacherCode',
+  studentid: 'StudentID', id: 'StudentID', studentno: 'StudentID',
+  gender: 'Gender', sex: 'Gender',
+  class: 'Class', classid: 'ClassID', classname: 'Class',
+  birthdate: 'BirthDate', dob: 'BirthDate', dateofbirth: 'BirthDate',
+  grade: 'Grade', year: 'Grade',
+  stream: 'Stream', section: 'Section',
+  intensiveenglish: 'IntensiveEnglish', ie: 'IntensiveEnglish',
+  enrolledsubjects: 'EnrolledSubjects', enrolments: 'EnrolledSubjects', enrollments: 'EnrolledSubjects', subjects: 'EnrolledSubjects',
+  subjectoverridenotes: 'SubjectOverrideNotes', notes: 'Notes', note: 'Notes',
+  approvedexception: 'ApprovedException', exception: 'ApprovedException',
+  sporthouse: 'SportHouse', house: 'SportHouse', sportshouse: 'SportHouse', club: 'Club', clubs: 'Club', nationality: 'Nationality', citizenship: 'Nationality',
+  trsname: 'HomeroomName', homeroomteacher: 'HomeroomName', homeroom: 'HomeroomName', classteacher: 'HomeroomName', teacher: 'HomeroomName',
+  homeroomteachercode: 'HomeroomTeacherCode',
+  capacity: 'Capacity', seatingcapacity: 'SeatingCapacity',
+  subjectid: 'SubjectID', subject: 'Subject',
+  group: 'Group', venue: 'Venue', venueid: 'VenueID',
+  groups: 'Groups', exampapers: 'ExamPapers', papers: 'ExamPapers',
+  examid: 'ExamID', papername: 'PaperName', paper: 'PaperName',
+  date: 'Date', starttime: 'StartTime', endtime: 'EndTime',
+  invigilatorteachercodes: 'InvigilatorTeacherCodes', invigilators: 'InvigilatorTeacherCodes',
+  assignedstudentids: 'AssignedStudentIDs'
 };
 
-function makeSubjectId(name) {
-  if (DEFAULT_SUBJECT_IDS[name]) return DEFAULT_SUBJECT_IDS[name];
-  return name.replace(/[^A-Za-z0-9]/g, '').slice(0, 5).toUpperCase() || 'SUBJ';
+const canonHeader = (h) => ALIASES[loose(h)] || String(h ?? '').trim();
+
+const asBool = (v) => {
+  if (typeof v === 'boolean') return v;
+  const s = String(v ?? '').trim().toLowerCase();
+  return ['true', 'yes', 'y', '1', 'x', 'ie'].includes(s);
+};
+
+const splitList = (v) =>
+  String(v ?? '').split(/[;,|]/).map((s) => s.trim()).filter(Boolean);
+
+const str = (v) => (v === null || v === undefined ? '' : String(v).trim());
+
+/* ---------- Teacher resolution ---------- */
+
+/**
+ * Resolve any reference (TeacherCode, nickname, full name, "Mu'az") to a TeacherCode.
+ * Returns '' when nothing (or more than one thing) matches.
+ */
+export function resolveTeacherCode(raw, staff) {
+  const n = loose(raw);
+  if (!n) return '';
+  const codes = staff.map((s) => ({ code: s.TeacherCode, k: loose(s.TeacherCode), name: loose(s.Name), tokens: String(s.Name || '').split(/\s+/).map(loose) }));
+  let hit = codes.filter((c) => c.k === n);
+  if (hit.length === 1) return hit[0].code;
+  hit = codes.filter((c) => c.name === n);
+  if (hit.length === 1) return hit[0].code;
+  hit = codes.filter((c) => c.k.length >= 3 && (n.startsWith(c.k) || (n.length >= 3 && c.k.startsWith(n))));
+  if (hit.length === 1) return hit[0].code;
+  hit = codes.filter((c) => c.tokens.includes(n));
+  if (hit.length === 1) return hit[0].code;
+  return '';
 }
 
-export function mapSheetsToDatabase(sheets, existingSubjects = []) {
-  const warnings = [];
-  const staff = [];
-  const teacherByName = new Map();
-  const classes = [];
-  const subjects = [];
-  const studentsMap = new Map();
-  const assignments = [];
+/* ---------- Workbook parsing ---------- */
 
-  if (sheets.Teachers && sheets.Teachers.length > 1) {
-    for (let i = 1; i < sheets.Teachers.length; i++) {
-      const r = sheets.Teachers[i];
-      const Name = String(r[0] || '').trim();
-      const TeacherID = String(r[1] || '').trim();
-      const Role = String(r[2] || 'TEACHER').trim();
-      const TeacherCode = String(r[3] || '').trim();
-      if (!Name || !TeacherCode) continue;
-      staff.push({ Name, TeacherID, Role, TeacherCode });
-      teacherByName.set(Name.toUpperCase(), TeacherCode);
-    }
+function sheetRows(XLSX, ws) {
+  return XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: true, blankrows: false });
+}
+
+const KNOWN_SUBJECT_NAMES = new Set(DEFAULT_SUBJECTS.map(([, n]) => n));
+
+function findHeaderRow(rows, mustHave) {
+  for (let i = 0; i < Math.min(rows.length, 6); i++) {
+    const keys = (rows[i] || []).map((c) => loose(c));
+    if (mustHave.every((m) => keys.includes(m))) return i;
   }
+  return -1;
+}
 
-  const knownClasses = [];
-  if (sheets.Classes && sheets.Classes.length > 1) {
-    for (let i = 1; i < sheets.Classes.length; i++) {
-      const r = sheets.Classes[i];
-      const Grade = parseInt(r[0], 10);
-      const Section = String(r[1] || '').trim().toUpperCase();
-      const rawCid = String(r[2] || '').trim().toUpperCase();
-      if (!rawCid || Number.isNaN(Grade)) continue;
-      const ClassID = normalizeClassId(rawCid);
-      knownClasses.push(ClassID);
-      const trsName = String(r[3] || '').trim().toUpperCase();
-      const HomeroomTeacherCode = teacherByName.get(trsName) || '';
-      const capRaw = String(r[4] || '').trim();
-      const Capacity = capRaw ? parseInt(capRaw, 10) : null;
-      classes.push({
-        ClassID,
-        ClassName: ClassID === '10IN' ? 'Ibnu Nafis' : '',
-        Grade,
-        Section,
-        Stream: Grade <= 9 ? 'Lower' : '',
-        HomeroomTeacherCode,
-        Capacity: Number.isNaN(Capacity) ? null : Capacity
-      });
-    }
+function rowsToObjects(rows, headerIdx) {
+  const headers = (rows[headerIdx] || []).map(canonHeader);
+  const out = [];
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const r = rows[i] || [];
+    if (r.every((c) => c === null || c === '')) continue;
+    const o = {};
+    headers.forEach((h, c) => { if (h) o[h] = r[c] ?? null; });
+    out.push(o);
   }
+  return { headers, rows: out };
+}
 
-  if (sheets.Subjects && sheets.Subjects.length > 1) {
-    const existingByName = new Map((existingSubjects || []).map((s) => [s.Name, s]));
-    const names = new Set();
-    for (let i = 1; i < sheets.Subjects.length; i++) {
-      const n = String(sheets.Subjects[i][0] || '').trim();
-      if (n) names.add(n);
-    }
-    names.add('Physical Education');
-    for (const n of names) {
-      const prev = existingByName.get(n);
-      subjects.push({
-        SubjectID: prev ? prev.SubjectID : makeSubjectId(n),
-        Name: n,
-        Groups: prev ? prev.Groups || {} : {},
-        ExamPapers: prev ? prev.ExamPapers || {} : {},
-        OfferedGrades: prev && prev.OfferedGrades?.length ? prev.OfferedGrades : defaultOfferedGrades(n),
-        OfferedClasses: prev ? prev.OfferedClasses || [] : [],
-        WholeGrade: n === 'Physical Education'
-      });
-    }
-  }
+/** Decide what a table contains. */
+export function detectKind(headers, sheetName = '') {
+  const set = new Set(headers.map((h) => loose(h)));
+  const subjCols = headers.filter((h) => KNOWN_SUBJECT_NAMES.has(String(h).trim())).length;
+  if (set.has('studentid') && subjCols >= 3) return 'matrix';
+  if (set.has('studentid')) return 'students';
+  if (set.has('examid')) return 'exams';
+  if (set.has('venueid')) return 'venues';
+  if (set.has('teachercode') && set.has('subjectid')) return 'assignments';
+  if (set.has('teachercode')) return 'staff';
+  if (set.has('classid') || (set.has('grade') && (set.has('stream') || set.has('section')))) return 'classes';
+  const sn = loose(sheetName);
+  if (set.has('name') && (sn.startsWith('subject') || set.size <= 4) && !set.has('role')) return 'subjects';
+  return 'unknown';
+}
 
-  if (sheets.Students && sheets.Students.length > 1) {
-    const hdr = sheets.Students[0].map((h) => String(h || '').trim().toLowerCase());
-    const idxName = Math.max(0, hdr.indexOf('name'));
-    const idxId = hdr.indexOf('studentid') >= 0 ? hdr.indexOf('studentid') : 1;
-    const idxGender = hdr.indexOf('gender') >= 0 ? hdr.indexOf('gender') : 2;
-    const idxClass = hdr.indexOf('class') >= 0 ? hdr.indexOf('class') : 3;
-    const idxDob = hdr.findIndex((h) => h.includes('birth'));
-    const idxHouse = hdr.findIndex((h) => h.includes('house'));
-    const idxClub = hdr.findIndex((h) => h.includes('club'));
-    const idxNat = hdr.findIndex((h) => h.includes('nation'));
-    const idxStream = hdr.findIndex((h) => h.includes('stream'));
-
-    for (let i = 1; i < sheets.Students.length; i++) {
-      const r = sheets.Students[i];
-      const Name = String(r[idxName] || '').trim();
-      const StudentID = String(r[idxId] || '').trim();
-      const Gender = String(r[idxGender] || 'M').trim().toUpperCase().slice(0, 1);
-      const rawClass = String(r[idxClass] || '').trim().toUpperCase();
-      if (!StudentID || !Name || !rawClass) continue;
-      const Class = normalizeClassId(rawClass, knownClasses);
-      const Grade = gradeFromClass(Class);
-      const Stream = idxStream >= 0 ? normalizeStream(r[idxStream], Grade) : Grade <= 9 ? 'Lower' : '';
-      studentsMap.set(StudentID, {
-        StudentID,
-        Name,
-        Gender: Gender === 'F' ? 'F' : 'M',
-        Class,
-        Grade,
-        Stream,
-        IntensiveEnglish: false,
-        BirthDate: idxDob >= 0 ? String(r[idxDob] || '').trim() : '',
-        EnrolledSubjects: {},
-        SubjectOverrideNotes: '',
-        SportHouse: idxHouse >= 0 ? String(r[idxHouse] || '').trim() : '',
-        Club: idxClub >= 0 ? String(r[idxClub] || '').trim() : '',
-        Nationality: idxNat >= 0 ? String(r[idxNat] || '').trim() : '',
-        Props: {}
-      });
-    }
-  }
-
-  // Merge Grade 7..11 enrolment matrix tabs if present
-  for (const sheetName of Object.keys(sheets)) {
-    if (!/^Grade\s*\d{1,2}$/i.test(sheetName.trim())) continue;
-    const rows = sheets[sheetName];
-    if (!rows || rows.length < 2) continue;
-    const headerRowIdx = rows.findIndex((r) => String(r[0] || '').trim().toLowerCase() === 'name');
-    if (headerRowIdx < 0) continue;
-    const headers = rows[headerRowIdx];
-    for (let i = headerRowIdx + 1; i < rows.length; i++) {
-      const r = rows[i];
-      const sid = String(r[1] || '').trim();
-      if (!sid) continue;
-      let stu = studentsMap.get(sid);
-      if (!stu) {
-        const rawClass = String(r[3] || '').trim().toUpperCase();
-        const cls = normalizeClassId(rawClass, knownClasses);
-        const gr = gradeFromClass(cls);
-        stu = {
-          StudentID: sid,
-          Name: String(r[0] || '').trim(),
-          Gender: String(r[2] || 'M').trim().toUpperCase() === 'F' ? 'F' : 'M',
-          Class: cls,
-          Grade: gr,
-          Stream: gr <= 9 ? 'Lower' : '',
-          IntensiveEnglish: false,
-          BirthDate: '',
-          EnrolledSubjects: {},
-          SubjectOverrideNotes: '',
-          SportHouse: '',
-          Club: '',
-          Nationality: '',
-          Props: {}
-        };
-        studentsMap.set(sid, stu);
-      }
-      for (let c = 4; c < headers.length; c++) {
-        const subjName = String(headers[c] || '').trim();
-        const grp = String(r[c] || '').trim();
-        if (subjName && grp) {
-          stu.EnrolledSubjects[subjName] = grp;
-        }
-      }
-    }
-  }
-
-  if (sheets.Assignments && sheets.Assignments.length > 1) {
-    for (let i = 1; i < sheets.Assignments.length; i++) {
-      const r = sheets.Assignments[i];
-      const TeacherCode = String(r[0] || '').trim();
-      const SubjectID = String(r[1] || '').trim().toUpperCase();
-      const Grade = parseInt(r[2], 10);
-      if (!TeacherCode || !SubjectID || Number.isNaN(Grade)) continue;
-      const rawCls = String(r[3] || '').trim();
-      const Class = rawCls ? normalizeClassId(rawCls, knownClasses) : '';
-      const rawGrp = String(r[4] || '').trim();
-      const Group = rawGrp === '1' || rawGrp === '1.0' ? '01' : rawGrp;
-      const rawVenue = String(r[5] || '').trim();
-      const Venue = rawVenue ? normalizeClassId(rawVenue, knownClasses) : '';
-      const Notes = String(r[6] || '').trim();
-      assignments.push({
-        AssignmentID: `${TeacherCode}|${SubjectID}|${Grade}|${Class}|${Group}`,
-        TeacherCode,
-        SubjectID,
-        Grade,
-        Class,
-        Group,
-        Venue,
-        Notes,
-        removed: false
-      });
-    }
-  }
-
-  // Ensure classes exist even if Classes sheet omitted any student class
-  const classIds = new Set(classes.map((c) => c.ClassID));
-  for (const stu of studentsMap.values()) {
-    if (!classIds.has(stu.Class)) {
-      classIds.add(stu.Class);
-      classes.push({
-        ClassID: stu.Class,
-        ClassName: '',
-        Grade: stu.Grade,
-        Section: sectionFromClass(stu.Class),
-        Stream: stu.Grade <= 9 ? 'Lower' : '',
-        HomeroomTeacherCode: '',
-        Capacity: null
-      });
-    }
-  }
-
-  if (studentsMap.size === 0 && staff.length === 0 && classes.length === 0) {
-    warnings.push('No recognizable Teachers, Classes, or Students sheets were found.');
-  }
-
-  return {
-    data: {
-      staff,
-      classes,
-      subjects,
-      students: Array.from(studentsMap.values()),
-      teaching_assignments: assignments
-    },
-    counts: {
-      staff: staff.length,
-      classes: classes.length,
-      subjects: subjects.length,
-      students: studentsMap.size,
-      teaching_assignments: assignments.length
-    },
-    warnings
+/**
+ * Parse every sheet of a SheetJS workbook.
+ * `forceKind` lets the UI override detection for single-sheet CSVs.
+ */
+export function parseWorkbook(XLSX, wb, forceKind) {
+  const parsed = {
+    staff: [], students: [], classes: [], subjects: [], assignments: [], venues: [], exams: [],
+    matrices: [], warnings: [], sheets: []
   };
+  for (const sheetName of wb.SheetNames) {
+    const rows = sheetRows(XLSX, wb.Sheets[sheetName]);
+    if (!rows.length) continue;
+
+    // Matrix sheets (e.g. "Grade 10") have a group row above the real header row.
+    let hdrIdx = findHeaderRow(rows, ['studentid', 'name']);
+    if (hdrIdx < 0) hdrIdx = findHeaderRow(rows, ['teachercode']);
+    if (hdrIdx < 0) hdrIdx = 0;
+    const { headers, rows: objs } = rowsToObjects(rows, hdrIdx);
+    const kind = forceKind && forceKind !== 'auto' ? forceKind : detectKind(headers, sheetName);
+    parsed.sheets.push({ name: sheetName, kind, rows: objs.length });
+
+    switch (kind) {
+      case 'staff': parsed.staff.push(...objs); break;
+      case 'students': parsed.students.push(...objs); break;
+      case 'classes': parsed.classes.push(...objs); break;
+      case 'assignments': parsed.assignments.push(...objs); break;
+      case 'venues': parsed.venues.push(...objs); break;
+      case 'exams': parsed.exams.push(...objs); break;
+      case 'subjects': parsed.subjects.push(...objs); break;
+      case 'matrix': {
+        const groupRow = hdrIdx > 0 ? rows[hdrIdx - 1] : [];
+        const rawHeaders = rows[hdrIdx];
+        const groupMaps = {}; // subject -> { code: rawTeacher }
+        rawHeaders.forEach((h, c) => {
+          const name = str(h);
+          if (!KNOWN_SUBJECT_NAMES.has(name)) return;
+          const cell = groupRow && groupRow[c];
+          if (!cell) return;
+          String(cell).split(/\r?\n/).forEach((line) => {
+            const m = line.match(/^\s*([A-Za-z0-9]+)\s*[-:\u2013]\s*(.+?)\s*$/);
+            if (m) (groupMaps[name] ||= {})[normalizeGroupCode(name, m[1])] = m[2];
+          });
+        });
+        const gm = sheetName.match(/(\d{1,2})/);
+        parsed.matrices.push({ sheet: sheetName, grade: gm ? Number(gm[1]) : null, groupMaps, subjectColumns: rawHeaders.map(str).filter((h) => KNOWN_SUBJECT_NAMES.has(h)), rows: objs, rawHeaders: rawHeaders.map(str) });
+        break;
+      }
+      default:
+        parsed.warnings.push(`Sheet "${sheetName}" skipped - could not tell what it contains.`);
+    }
+  }
+  return parsed;
 }
 
-export async function importWorkbookOrCsvFile(file, existingSubjects = []) {
-  const name = String(file.name || '').toLowerCase();
-  if (name.endsWith('.xlsx')) {
-    const buf = await file.arrayBuffer();
-    const sheets = await readXlsxSheets(buf);
-    return mapSheetsToDatabase(sheets, existingSubjects);
+/** Matrix rows keep the original subject column names (not aliased) - rebuild them. */
+function matrixEnrolments(m, row) {
+  const enrol = {};
+  for (const sname of m.subjectColumns) {
+    const v = row[sname];
+    if (v === null || v === undefined || String(v).trim() === '') continue;
+    let g = normalizeGroupCode(sname, v);
+    if (['Y', 'X', 'YES', 'TRUE', '1'].includes(g)) g = normalizeGroupCode(sname, 1);
+    if (g) enrol[sname] = g;
   }
-  if (name.endsWith('.csv')) {
-    const text = await file.text();
-    const rows = parseCsv(text);
-    if (rows.length < 2) throw new Error('CSV file has no data rows.');
-    const hdr = rows[0].map((h) => String(h || '').trim().toLowerCase());
-    if (hdr.includes('studentid')) return mapSheetsToDatabase({ Students: rows }, existingSubjects);
-    if (hdr.includes('teachercode') && hdr.includes('subjectid')) return mapSheetsToDatabase({ Assignments: rows }, existingSubjects);
-    if (hdr.includes('teacherid')) return mapSheetsToDatabase({ Teachers: rows }, existingSubjects);
-    if (hdr.includes('classid')) return mapSheetsToDatabase({ Classes: rows }, existingSubjects);
-    throw new Error('Could not detect CSV type. Include standard header columns (StudentID, TeacherID, ClassID, or TeacherCode + SubjectID).');
-  }
-  throw new Error('Unsupported file format. Please upload an .xlsx or .csv file.');
+  return enrol;
 }
+
+/* ---------- Plan builder ---------- */
+
+const DEFAULT_ID_BY_NAME = Object.fromEntries(DEFAULT_SUBJECTS.map(([id, n]) => [n, id]));
+
+function makeSubjectId(name, taken) {
+  if (DEFAULT_ID_BY_NAME[name] && !taken.has(DEFAULT_ID_BY_NAME[name])) return DEFAULT_ID_BY_NAME[name];
+  const base = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || 'SUB';
+  let id = base, i = 2;
+  while (taken.has(id)) id = base + i++;
+  return id;
+}
+
+/**
+ * Turn parsed tables into database operations.
+ * existing = { staff, students, classes, subjects, assignments, venues, exams } (arrays of docs)
+ * options  = { replace: bool }  (delete docs of imported collections that are not in the file)
+ */
+export function buildImportPlan(parsed, existing, options = {}) {
+  const warnings = [...parsed.warnings];
+  const ops = []; // { col, id, data }
+  const deletes = []; // { col, id }
+  const touched = new Set();
+  const addOp = (col, id, data) => { ops.push({ col, id: docId(id), data }); touched.add(col); };
+
+  /* staff */
+  const staffMap = new Map(existing.staff.map((s) => [s.TeacherCode, s]));
+  const importedStaffCodes = new Set();
+  for (const r of parsed.staff) {
+    const code = str(r.TeacherCode);
+    if (!code) { warnings.push(`Staff row skipped - no TeacherCode (${str(r.Name)}).`); continue; }
+    const data = {
+      Name: str(r.Name), TeacherID: str(r.TeacherID), Role: str(r.Role).toUpperCase(), TeacherCode: code
+    };
+    addOp('staff', code, data);
+    importedStaffCodes.add(code);
+    staffMap.set(code, { ...(staffMap.get(code) || {}), ...data });
+  }
+  const staffList = [...staffMap.values()];
+
+  /* subjects */
+  const subjByName = new Map(existing.subjects.map((s) => [s.Name, { ...s }]));
+  const takenIds = new Set(existing.subjects.map((s) => s.SubjectID));
+  const subjectNames = [];
+  for (const r of parsed.subjects) if (str(r.Name)) subjectNames.push({ name: str(r.Name), id: str(r.SubjectID), row: r });
+  for (const m of parsed.matrices) for (const n of m.subjectColumns) if (!subjectNames.find((x) => x.name === n)) subjectNames.push({ name: n, id: '' });
+  if (!existing.subjects.length && !subjectNames.length && (parsed.students.length || parsed.matrices.length)) {
+    // nothing to anchor subjects on - fall back to the school's standard subject list
+    DEFAULT_SUBJECTS.forEach(([id, n]) => subjectNames.push({ name: n, id }));
+  }
+  for (const { name, id, row } of subjectNames) {
+    let s = subjByName.get(name);
+    if (!s) {
+      const sid = id && !takenIds.has(id) ? id : makeSubjectId(name, takenIds);
+      takenIds.add(sid);
+      s = { SubjectID: sid, Name: name, Groups: {}, ExamPapers: ['Paper 1'] };
+      if (name === 'Physical Education') { s.WholeGrade = true; s.OfferedGrades = [7, 8, 9, 10, 11]; }
+    }
+    if (row && row.Groups) s.Groups = { ...s.Groups, ...parseGroupsString(row.Groups) };
+    if (row && row.ExamPapers) s.ExamPapers = splitList(row.ExamPapers);
+    subjByName.set(name, s);
+  }
+  // group maps from matrix header rows
+  for (const m of parsed.matrices) {
+    for (const [sname, map] of Object.entries(m.groupMaps)) {
+      const s = subjByName.get(sname);
+      if (!s) continue;
+      for (const [code, rawT] of Object.entries(map)) {
+        const t = resolveTeacherCode(rawT, staffList);
+        if (!t) { warnings.push(`Group ${code} of ${sname}: teacher "${rawT}" not found in staff list.`); continue; }
+        s.Groups = { ...s.Groups, [code]: t };
+      }
+    }
+  }
+  const touchedSubjects = new Set(subjectNames.map((x) => x.name));
+  for (const name of touchedSubjects) {
+    const s = subjByName.get(name);
+    addOp('subjects', s.SubjectID, { SubjectID: s.SubjectID, Name: s.Name, Groups: s.Groups || {}, ExamPapers: s.ExamPapers && s.ExamPapers.length ? s.ExamPapers : ['Paper 1'], ExamPapersByGrade: s.ExamPapersByGrade || {} });
+  }
+  const subjList = [...subjByName.values()];
+  const subjectIdByName = Object.fromEntries(subjList.map((s) => [s.Name, s.SubjectID]));
+  const subjectIds = new Set(subjList.map((s) => s.SubjectID));
+
+  /* classes */
+  const classMap = new Map(existing.classes.map((c) => [c.ClassID, { ...c }]));
+  const knownClassIds = () => [...classMap.keys()];
+  for (const r of parsed.classes) {
+    const gradeRaw = r.Grade !== null && r.Grade !== undefined && r.Grade !== '' ? Number(r.Grade) : null;
+    let idRaw = str(r.ClassID);
+    const streamCol = str(r.Stream);
+    const streamIsName = /science|humanit|ghazali|lower/i.test(streamCol);
+    const section = str(r.Section) || (!streamIsName ? streamCol : '');
+    if (!idRaw && gradeRaw && section) idRaw = `${gradeRaw}${section}`;
+    const id = normalizeClassId(idRaw);
+    if (!id) { warnings.push('Class row skipped - no ClassID.'); continue; }
+    const grade = gradeRaw || gradeOfClass(id);
+    let stream = grade >= 7 && grade <= 9 ? STREAM.LOWER : '';
+    if (streamIsName && grade >= 10) stream = /science/i.test(streamCol) ? STREAM.SCIENCE : /humanit|ghazali/i.test(streamCol) ? STREAM.HUMANITIES : '';
+    const prev = classMap.get(id) || {};
+    let hr = str(r.HomeroomTeacherCode) || (r.HomeroomName ? resolveTeacherCode(r.HomeroomName, staffList) : '');
+    if (!hr && r.HomeroomName) warnings.push(`Class ${id}: homeroom teacher "${str(r.HomeroomName)}" not found in staff list.`);
+    const data = {
+      ClassID: id, Grade: grade, Section: section || sectionOfClass(id),
+      Stream: stream || prev.Stream || '',
+      HomeroomTeacherCode: hr || prev.HomeroomTeacherCode || '',
+      Capacity: r.Capacity !== null && r.Capacity !== undefined && r.Capacity !== '' ? Number(r.Capacity) : (prev.Capacity ?? null)
+    };
+    classMap.set(id, { ...prev, ...data });
+    addOp('classes', id, data);
+  }
+
+  /* students */
+  const studentMap = new Map(existing.students.map((s) => [s.StudentID, s]));
+  const studentPatches = new Map(); // id -> data
+  const upsertStudent = (r, enrol) => {
+    const sid = str(r.StudentID);
+    if (!sid) return;
+    const prev = studentMap.get(sid);
+    const patch = studentPatches.get(sid) || {};
+    patch.StudentID = sid;
+    if (str(r.Name)) patch.Name = str(r.Name);
+    if (str(r.Gender)) patch.Gender = str(r.Gender).toUpperCase().startsWith('F') ? 'F' : 'M';
+    const cRaw = str(r.Class) || str(r.ClassID);
+    if (cRaw) {
+      const cid = normalizeClassId(cRaw, knownClassIds());
+      patch.Class = cid;
+      patch.Grade = gradeOfClass(cid);
+      if (!classMap.has(cid)) {
+        const g = gradeOfClass(cid);
+        classMap.set(cid, { ClassID: cid, Grade: g, Section: sectionOfClass(cid), Stream: g <= 9 ? STREAM.LOWER : '', HomeroomTeacherCode: '', Capacity: null });
+        addOp('classes', cid, classMap.get(cid));
+        warnings.push(`Class ${cid} was not in the class list - created automatically.`);
+      }
+    }
+    if (r.BirthDate !== undefined && r.BirthDate !== null && r.BirthDate !== '') patch.BirthDate = parseDateLoose(r.BirthDate);
+    if (r.IntensiveEnglish !== undefined && r.IntensiveEnglish !== null && r.IntensiveEnglish !== '') patch.IntensiveEnglish = asBool(r.IntensiveEnglish);
+    if (r.ApprovedException !== undefined && r.ApprovedException !== null && r.ApprovedException !== '') patch.ApprovedException = asBool(r.ApprovedException);
+    if (r.SubjectOverrideNotes !== undefined && r.SubjectOverrideNotes !== null) patch.SubjectOverrideNotes = str(r.SubjectOverrideNotes);
+    ['SportHouse', 'Club', 'Nationality'].forEach((k) => { if (str(r[k])) patch[k] = str(r[k]); });
+    if (str(r.Stream) && /science|humanit|ghazali/i.test(str(r.Stream))) {
+      patch.Stream = /science/i.test(str(r.Stream)) ? STREAM.SCIENCE : STREAM.HUMANITIES;
+    }
+    if (enrol) patch.EnrolledSubjects = enrol;
+    else if (r.EnrolledSubjects) patch.EnrolledSubjects = enrolmentFromString(r.EnrolledSubjects);
+    studentPatches.set(sid, patch);
+  };
+  parsed.students.forEach((r) => upsertStudent(r, null));
+  for (const m of parsed.matrices) m.rows.forEach((r) => upsertStudent(r, matrixEnrolments(m, r)));
+
+  for (const [sid, patch] of studentPatches) {
+    const prev = studentMap.get(sid);
+    const cls = classMap.get(patch.Class || (prev && prev.Class));
+    const grade = patch.Grade ?? (prev && prev.Grade) ?? (cls && cls.Grade) ?? null;
+    let data;
+    if (prev) {
+      data = { ...patch };
+    } else {
+      data = {
+        Name: '', Gender: 'M', Class: '', Grade: grade, Stream: '', IntensiveEnglish: false, BirthDate: '',
+        EnrolledSubjects: {}, SubjectOverrideNotes: '', ApprovedException: false, ...patch
+      };
+    }
+    // stream follows the class
+    if (grade >= 7 && grade <= 9) data.Stream = STREAM.LOWER;
+    else if (!data.Stream && cls && cls.Stream && !(prev && prev.Stream)) data.Stream = cls.Stream;
+    // drop enrolment entries for unknown subjects (keep them but warn)
+    if (data.EnrolledSubjects) {
+      for (const k of Object.keys(data.EnrolledSubjects)) {
+        if (!subjectIdByName[k]) warnings.push(`Student ${sid}: unknown subject "${k}" kept as typed.`);
+      }
+    }
+    addOp('students', sid, data);
+  }
+
+  /* assignments */
+  const classIds = knownClassIds();
+  for (const r of parsed.assignments) {
+    const t = resolveTeacherCode(r.TeacherCode, staffList) || str(r.TeacherCode);
+    let sid = str(r.SubjectID);
+    if (!subjectIds.has(sid) && subjectIdByName[sid]) sid = subjectIdByName[sid];
+    if (!t || !sid) { warnings.push('Assignment row skipped - missing TeacherCode or SubjectID.'); continue; }
+    const subjName = (subjList.find((s) => s.SubjectID === sid) || {}).Name || '';
+    const cls = r.Class ? normalizeClassId(r.Class, classIds) : '';
+    const grade = r.Grade !== null && r.Grade !== undefined && r.Grade !== '' ? Number(r.Grade) : (gradeOfClass(cls) || null);
+    const group = r.Group !== null && r.Group !== undefined && r.Group !== '' ? normalizeGroupCode(subjName, r.Group) : '';
+    const data = { TeacherCode: t, SubjectID: sid, Grade: grade, Class: cls, Group: group, Venue: str(r.Venue), Notes: str(r.Notes) };
+    addOp('teaching_assignments', assignmentDocId(data), data);
+  }
+
+  /* venues */
+  for (const r of parsed.venues) {
+    const id = str(r.VenueID);
+    if (!id) continue;
+    addOp('venues', id, { VenueID: id, Name: str(r.Name) || id, SeatingCapacity: Number(r.SeatingCapacity ?? r.Capacity ?? 0) || 0 });
+  }
+
+  /* exams */
+  for (const r of parsed.exams) {
+    const id = str(r.ExamID);
+    if (!id) continue;
+    let sid = str(r.SubjectID);
+    if (!subjectIds.has(sid) && subjectIdByName[sid]) sid = subjectIdByName[sid];
+    addOp('exam_timetable', id, {
+      ExamID: id, SubjectID: sid, PaperName: str(r.PaperName), Grade: Number(r.Grade) || null,
+      Date: parseDateLoose(r.Date), StartTime: str(r.StartTime), EndTime: str(r.EndTime), VenueID: str(r.VenueID),
+      InvigilatorTeacherCodes: splitList(r.InvigilatorTeacherCodes), AssignedStudentIDs: splitList(r.AssignedStudentIDs),
+      MatchClasses: [], MatchGroups: [], AutoMatch: true, Notes: str(r.Notes)
+    });
+  }
+
+  /* replace mode */
+  if (options.replace) {
+    const sets = {};
+    ops.forEach((o) => (sets[o.col] ||= new Set()).add(o.id));
+    const ex = { staff: existing.staff, students: existing.students, classes: existing.classes, subjects: existing.subjects,
+      teaching_assignments: existing.assignments, venues: existing.venues, exam_timetable: existing.exams };
+    const idOf = { staff: (d) => d.TeacherCode, students: (d) => d.StudentID, classes: (d) => d.ClassID, subjects: (d) => d.SubjectID,
+      teaching_assignments: (d) => d.id, venues: (d) => d.VenueID, exam_timetable: (d) => d.ExamID };
+    for (const col of touched) {
+      for (const d of ex[col] || []) {
+        const id = docId(idOf[col](d));
+        if (!sets[col].has(id)) deletes.push({ col, id });
+      }
+    }
+  }
+
+  const summary = {};
+  ops.forEach((o) => { summary[o.col] = (summary[o.col] || 0) + 1; });
+  const deleteSummary = {};
+  deletes.forEach((o) => { deleteSummary[o.col] = (deleteSummary[o.col] || 0) + 1; });
+  return { ops, deletes, summary, deleteSummary, warnings: uniq(warnings), sheets: parsed.sheets };
+}
+
+/** Deterministic document ID for a teaching assignment (makes re-imports idempotent). */
+export function assignmentDocId(a) {
+  return `${a.TeacherCode}_${a.SubjectID}_${a.Grade || 'x'}_${a.Class || 'g'}_${a.Group || 'c'}`.replace(/[^A-Za-z0-9_\-']/g, '-');
+}
+
+function parseGroupsString(v) {
+  const out = {};
+  String(v || '').split(/[;|\n]/).forEach((part) => {
+    const m = part.match(/^\s*([A-Za-z0-9]+)\s*[-:=]\s*(.+?)\s*$/);
+    if (m) out[m[1].toUpperCase()] = m[2];
+  });
+  return out;
+}
+
+/** Sort helper reused by the sample-data generator. */
+export const sortById = (arr, key) => arr.sort((a, b) => natCompare(a[key], b[key]));

@@ -1,52 +1,70 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#0f766e">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>IISM Academic Manager</title>
+  <meta name="description" content="IISM Academic Manager">
+  <meta name="theme-color" content="#0b3d3a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="IISM">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <script src="theme.js"></script>
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="brand-wrap">
-        <img id="brand-logo" class="brand-logo" src="icons/icon-192.png" alt="School logo">
-        <div>
-          <div id="brand-name" class="brand-title">INTERNATIONAL ISLAMIC SCHOOL MALAYSIA (SECONDARY)</div>
-          <div id="brand-sub" class="brand-sub">Academic Manager</div>
-        </div>
-      </div>
+  <a class="skip-link" href="#main">Skip to content</a>
 
-      <div class="topbar-actions">
-        <span id="mode-badge" class="badge badge-muted">Public view</span>
-        <button type="button" id="btn-refresh" class="btn btn-ghost" title="Reload data">Refresh</button>
-        <button type="button" id="btn-colour" class="btn btn-ghost">Colour</button>
-        <button type="button" id="btn-teacher-auth" class="btn btn-outline">Teacher sign in</button>
-        <button type="button" id="btn-admin-auth" class="btn btn-primary">Admin</button>
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">IISM</span>
+      <div>
+        <h1>Academic Manager</h1>
       </div>
-    </header>
-
-    <div id="demo-banner" class="demo-banner hidden">
-      Demo mode is active (Supabase keys in <code>supabase-config.js</code> are placeholders). Changes are kept in memory only for this session.
     </div>
+    <div class="topbar-right">
+      <span class="pill" id="conn-pill">Connecting&hellip;</span>
+      <span class="user-chip" id="user-chip" hidden></span>
+      <button class="btn" id="btn-refresh" type="button">Refresh</button>
+      <button class="btn" id="btn-install" type="button" hidden>Install</button>
+      <button class="btn" id="btn-theme" type="button">Colour</button>
+      <button class="btn btn-primary" id="btn-teacher" type="button">Teacher sign in</button>
+      <button class="btn btn-sm" id="btn-signin" type="button">Admin</button>
+      <button class="btn" id="btn-signout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
 
-    <nav class="tab-nav" aria-label="Main navigation">
-      <div id="tab-bar" class="tab-bar"></div>
-    </nav>
+  <div class="banner banner-warn" id="demo-banner" hidden></div>
 
-    <main id="main-content" class="main-content">
-      <div class="loading-card">Loading school data...</div>
-    </main>
-  </div>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Sections"></nav>
 
-  <div id="modal-root" class="modal-root hidden" aria-hidden="true"></div>
-  <div id="toast-root" class="toast-root" aria-live="polite"></div>
-  <section id="print-stage" class="print-stage" aria-hidden="true"></section>
+  <main id="main" class="main" tabindex="-1">
+    <section class="view" id="view-home" data-view="home"></section>
+    <section class="view" id="view-dashboard" data-view="dashboard" hidden></section>
+    <section class="view" id="view-students" data-view="students" hidden></section>
+    <section class="view" id="view-teachers" data-view="teachers" hidden></section>
+    <section class="view" id="view-mysubjects" data-view="mysubjects" hidden></section>
+    <section class="view" id="view-classes" data-view="classes" hidden></section>
+    <section class="view" id="view-subjects" data-view="subjects" hidden></section>
+    <section class="view" id="view-timetable" data-view="timetable" hidden></section>
+    <section class="view" id="view-attendance" data-view="attendance" hidden></section>
+    <section class="view" id="view-calendar" data-view="calendar" hidden></section>
+    <section class="view" id="view-exams" data-view="exams" hidden></section>
+    <section class="view" id="view-exports" data-view="exports" hidden></section>
+    <section class="view" id="view-audit" data-view="audit" hidden></section>
+    <section class="view" id="view-activity" data-view="activity" hidden></section>
+    <section class="view" id="view-settings" data-view="settings" hidden></section>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <div id="print-root" aria-hidden="true"></div>
+
+  <noscript><p class="banner banner-warn">This app needs JavaScript.</p></noscript>
 
   <script type="module" src="app.js"></script>
 </body>

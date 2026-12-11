@@ -1,6 +1,6 @@
-# IISM Academic Manager on Supabase: Step-by-Step Setup
+# IISM Academic Manager (Supabase): Setup
 
-This guide takes you from nothing to a working app. Allow about 45 minutes. Do the parts in order. Every step says exactly where to click.
+This guide takes you from nothing to a working app. Allow about 45 minutes. Do the parts in order.
 
 You will use four websites: Supabase (database), Google Cloud (Google sign-in for the admin), GitHub (hosting) and the app itself.
 
@@ -21,6 +21,10 @@ If your GitHub account name is not `IISM2026`, replace it everywhere below. GitH
 ## Part 0. Try the app first (optional, 2 minutes)
 
 The app starts in demo mode while `supabase-config.js` still has placeholders. Open `index.html` through any local web server, or skip this and go to Part 1. Demo mode keeps changes in memory only.
+
+---
+
+If you already ran the earlier Antigravity `schema.sql` in a Supabase project, do not reuse it as is. Either create a new project, or first run the single `drop table` line at the top of this `schema.sql` (it deletes the old tables and their data), then run the whole file.
 
 ---
 
@@ -57,7 +61,7 @@ The app starts in demo mode while `supabase-config.js` still has placeholders. O
 7. Open **Table Editor**. You should now see these tables: `staff`, `staff_private`, `students`, `student_private`, `classes`, `subjects`, `teaching_assignments`, `venues`, `exam_timetable`, `timetable`, `calendar_events`, `settings`, `activity_log`, `admins`.
 8. Open the `admins` table. It should contain one row with your Gmail. If it is empty or shows the placeholder, edit the row so it matches your Gmail exactly.
 
-Optional check for live updates: open **Database**, then **Publications**, then `supabase_realtime`. It should list `students`, `teaching_assignments`, `timetable`, `exam_timetable`.
+Optional check for live updates: open **Database**, then **Publications**, then `supabase_realtime`. It should list `students`, `teaching_assignments`, `timetable`, `exam_timetable`, `settings`. Other data (staff, subjects, calendar, activity log) updates when you press **Refresh**.
 
 ---
 
@@ -126,21 +130,21 @@ Optional check for live updates: open **Database**, then **Publications**, then 
 
 ## Part 7. Sign in and load the school data
 
-1. Open `https://iism2026.github.io/IISM-Manager/`. The header shows **Public view**.
+1. Open `https://iism2026.github.io/IISM-Manager/`. The header shows **Live** and the visitor tabs.
 2. Press **Admin**, choose your Gmail, and allow access. If Google says the app is not verified, press **Continue** (this is normal in Testing mode).
-3. The header should show **Admin (your Gmail)** and many more tabs appear.
+3. The header shows **Admin** with your Gmail and more tabs appear.
 4. Open **Dashboard**. Choose one:
    - **Seed Sample Data** loads the sample school data (about 490 students).
-   - **Import CSV / Excel (.xlsx)** loads your own `IISM Data Management.xlsx`.
+   - **Import** loads your own `IISM-Data-Management.xlsx`.
 5. Open **Students**, **Subjects**, **Timetable** and **Calendar** to confirm the data appears.
-6. Press **Download Backup (JSON)** and keep the file. The Free plan does not include automatic backups, so repeat this every month.
+6. Press **Backup** and keep the file. The Free plan does not include automatic backups, so repeat this every month.
 
 ---
 
 ## Part 8. Teachers
 
 1. Press **Teacher sign in**.
-2. Choose the teacher code and enter the teacher's **TeacherID** (for example `IIS1436`) as the passcode. Tick **Keep me signed in on this device** to stay signed in.
+2. Choose the teacher code and enter the teacher's **TeacherID** (for example `IIS1436`) as the passcode. Keep **Keep me signed in** ticked to stay signed in on that device.
 3. Teachers see **My subjects** and **My timetable**. They can only change their own subjects, timetable and the students enrolled in their own subjects.
 4. The TeacherID passcode is a light gate for a school setting. Teachers never need a Google account.
 
@@ -161,7 +165,7 @@ Supabase pauses a Free project after one week with no activity.
 
 | Problem | Fix |
 | --- | --- |
-| Header says "Public view" after Google sign-in | Your Gmail in the `admins` table does not match the Gmail you signed in with. Fix the row in **Table Editor**, then sign in again. |
+| Header still shows no Admin badge after Google sign-in | Your Gmail in the `admins` table does not match the Gmail you signed in with. Fix the row in **Table Editor**, then sign in again. |
 | Google error `redirect_uri_mismatch` | The redirect URI in Google Cloud must be exactly `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`. |
 | After Google sign-in you land on the wrong page | Check **Site URL** and **Redirect URLs** in Supabase (Part 6B), including the trailing slash. |
 | Google says "Access blocked" | Add your Gmail under **Audience, Test users** in Google Auth Platform. |

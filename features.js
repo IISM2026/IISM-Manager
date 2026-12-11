@@ -1,1452 +1,1055 @@
-// Attendance, Academic Calendar, and Activity Log features
+/* =====================================================================
+   IISM Academic Manager - extra tabs
+   Attendance lists, Academic calendar and Activity log (admin).  Loaded by app.js:  installFeatures(api).
+   ===================================================================== */
 
-import {
-  CALENDAR_EVENT_TYPES,
-  normalizeClassId,
-  parseCsv,
-  toCsv,
-  toTitleCaseName
-} from './rules-engine.js';
-
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
-];
-
-const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-// Pure-JS uncompressed ZIP (.xlsx) builder so Excel opens cleanly with zero warnings
-function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    c ^= bytes[i];
-    for (let k = 0; k < 8; k++) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function buildStoredZip(entries) {
-  const enc = new TextEncoder();
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-
-  for (const ent of entries) {
-    const nameBytes = enc.encode(ent.name);
-    const dataBytes = typeof ent.content === 'string' ? enc.encode(ent.content) : ent.content;
-    const crc = crc32(dataBytes);
-
-    const lh = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(lh.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(8, 0, true); // method 0 (stored)
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, dataBytes.length, true);
-    lv.setUint32(22, dataBytes.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lh.set(nameBytes, 30);
-
-    localParts.push(lh, dataBytes);
-
-    const ch = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(ch.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, dataBytes.length, true);
-    cv.setUint32(24, dataBytes.length, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint32(42, offset, true);
-    ch.set(nameBytes, 46);
-
-    centralParts.push(ch);
-    offset += lh.length + dataBytes.length;
-  }
-
-  let cdSize = 0;
-  for (const c of centralParts) cdSize += c.length;
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
-  ev.setUint32(12, cdSize, true);
-  ev.setUint32(16, offset, true);
-
-  return new Blob([...localParts, ...centralParts, eocd], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  });
-}
-
-function colLetter(idx) {
-  let s = '';
-  let n = idx + 1;
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    s = String.fromCharCode(65 + rem) + s;
-    n = Math.floor((n - 1) / 26);
-  }
-  return s;
-}
-
-function buildXlsxBlob(sheetName, rows) {
-  const safeSheet = String(sheetName || 'Sheet1').slice(0, 31);
-  let rowXml = '';
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r] || [];
-    let cells = '';
-    for (let c = 0; c < row.length; c++) {
-      const val = row[c];
-      if (val === '' || val == null) continue;
-      const ref = `${colLetter(c)}${r + 1}`;
-      if (typeof val === 'number' && Number.isFinite(val)) {
-        cells += `<c r="${ref}"><v>${val}</v></c>`;
-      } else {
-        cells += `<c r="${ref}" t="inlineStr"><is><t>${esc(val)}</t></is></c>`;
-      }
-    }
-    rowXml += `<row r="${r + 1}">${cells}</row>`;
-  }
-
-  const entries = [
-    {
-      name: '[Content_Types].xml',
-      content:
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-        '<Default Extension="xml" ContentType="application/xml"/>' +
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
-        '</Types>'
-    },
-    {
-      name: '_rels/.rels',
-      content:
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-        '</Relationships>'
-    },
-    {
-      name: 'xl/workbook.xml',
-      content:
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-        `<sheets><sheet name="${esc(safeSheet)}" sheetId="1" r:id="rId1"/></sheets>` +
-        '</workbook>'
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      content:
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-        '</Relationships>'
-    },
-    {
-      name: 'xl/worksheets/sheet1.xml',
-      content:
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-        `<sheetData>${rowXml}</sheetData>` +
-        '</worksheet>'
-    }
-  ];
-  return buildStoredZip(entries);
-}
-
-function isoDatesBetween(startIso, endIso) {
-  const out = [];
-  const s = new Date(`${startIso}T00:00:00`);
-  const e = new Date(`${(endIso || startIso)}T00:00:00`);
-  if (Number.isNaN(s.getTime())) return out;
-  const cur = new Date(s);
-  let guard = 0;
-  while (cur <= e && guard < 400) {
-    out.push(cur.toISOString().slice(0, 10));
-    cur.setDate(cur.getDate() + 1);
-    guard += 1;
-  }
-  return out;
-}
-
-function parseGoogleOrCsvDate(str) {
-  const s = String(str || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (m) {
-    const a = Number(m[1]);
-    const b = Number(m[2]);
-    const y = m[3];
-    // Treat MM/DD/YYYY when first part <= 12 and second > 12, else DD/MM/YYYY or MM/DD/YYYY
-    if (a <= 12 && b > 12) return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
-    if (b <= 12) return `${y}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
-    return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
-  }
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-  return '';
-}
-
-function parseIcsEvents(text) {
-  const lines = String(text || '').replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '').split(/\r?\n/);
-  const events = [];
-  let cur = null;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (line === 'BEGIN:VEVENT') {
-      cur = {};
-    } else if (line === 'END:VEVENT') {
-      if (cur && cur.Title && cur.Start) {
-        events.push({
-          EventID: cur.UID || `ics-${cur.Start}-${events.length + 1}`,
-          Title: cur.Title,
-          Start: cur.Start,
-          End: cur.End || cur.Start,
-          AllDay: cur.AllDay !== false,
-          StartTime: cur.StartTime || '',
-          EndTime: cur.EndTime || '',
-          Type: 'Other event',
-          Color: '#94a3b8',
-          Notes: cur.Notes || '',
-          Holiday: false
-        });
-      }
-      cur = null;
-    } else if (cur) {
-      const idx = line.indexOf(':');
-      if (idx < 0) continue;
-      const keyPart = line.slice(0, idx).toUpperCase();
-      const val = line.slice(idx + 1).replace(/\\n/g, ' ').replace(/\\,/g, ',').trim();
-      const key = keyPart.split(';')[0];
-      if (key === 'SUMMARY') cur.Title = val;
-      if (key === 'UID') cur.UID = val.slice(0, 70);
-      if (key === 'DESCRIPTION') cur.Notes = val.slice(0, 900);
-      if (key === 'DTSTART') {
-        const m = val.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2}))?/);
-        if (m) {
-          cur.Start = `${m[1]}-${m[2]}-${m[3]}`;
-          if (m[4]) {
-            cur.AllDay = false;
-            cur.StartTime = `${m[4]}:${m[5]}`;
-          } else {
-            cur.AllDay = true;
-          }
-        }
-      }
-      if (key === 'DTEND') {
-        const m = val.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2}))?/);
-        if (m) {
-          let endIso = `${m[1]}-${m[2]}-${m[3]}`;
-          if (!m[4] && cur.Start && endIso > cur.Start) {
-            const dt = new Date(`${endIso}T00:00:00`);
-            dt.setDate(dt.getDate() - 1);
-            endIso = dt.toISOString().slice(0, 10);
-          }
-          cur.End = endIso;
-          if (m[4]) cur.EndTime = `${m[4]}:${m[5]}`;
-        }
-      }
-    }
-  }
-  return events;
-}
-
-function getSemesterHeading(monthName, year = 2026) {
-  const idx = MONTHS.indexOf(monthName);
-  const sem = idx >= 7 ? 1 : 2;
-  const acadYear = idx >= 7 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
-  return `SEMESTER ${sem} ${acadYear} : ATTENDANCE SHEET`;
-}
+/* ---------- small date helpers (local time, Monday first) ---------- */
+const pad2 = (n) => String(n).padStart(2, '0');
+const isoOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const parseIso = (s) => { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); };
+const addDays = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; };
+const dowMon = (d) => (d.getDay() + 6) % 7;                 // Monday = 0 ... Sunday = 6
+const daysInMonth = (y, m) => new Date(y, m + 1, 0).getDate();
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DOW3 = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DOW1 = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const fmtDay = (iso) => { const d = parseIso(iso); return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`; };
+const fmtRange = (a, b) => (!b || b === a ? fmtDay(a) : `${fmtDay(a)} to ${fmtDay(b)}`);
 
 export function installFeatures(api) {
-  // Local UI state for Attendance, Calendar, Activity log
-  const attState = {
-    sourceType: api.state.teacher ? 'my' : 'class',
-    assignmentId: '',
-    classId: api.state.classes[0]?.ClassID || '10IN',
-    subjectId: 'ISL',
-    groupCode: '',
-    subjectLabel: 'Islamic Studies',
-    gradeLabel: '10 Ibnu Nafis',
-    month: 'August',
-    year: 2026,
-    heading: 'SEMESTER 1 2026-2027 : ATTENDANCE SHEET',
-    headingEdited: false,
-    teacherName: api.state.teacher ? (api.getTeacherFullName(api.state.teacher.TeacherCode) || '') : '',
-    colCount: 19,
-    fillDates: false,
-    weekdays: [1, 2, 3, 4, 5] // Mon-Fri
+  installAttendance(api);
+  installCalendar(api);
+  installActivity(api);
+}
+
+/* =====================================================================
+   Attendance
+   ===================================================================== */
+
+/** Events of the school calendar that close the school (public holidays, term and semester breaks). */
+function closedDates(api, fromIso, toIso) {
+  const set = new Set();
+  api.S.calendar.forEach((e) => {
+    if (!(e.Holiday === true || e.Type === 'holiday' || e.Type === 'break')) return;
+    let d = parseIso(e.Start);
+    const end = parseIso(e.End || e.Start);
+    for (let n = 0; d <= end && n < 400; n++, d = addDays(d, 1)) { const k = isoOf(d); if (k >= fromIso && k <= toIso) set.add(k); }
+  });
+  return set;
+}
+
+function installAttendance(api) {
+  const { S, UI, VIEWS, $, $$, esc, options, toast, bindActions, ctx, fullName, natCompare, uniq, isAdmin, printHtml, brand, sheetBrandHead, download, ensureXLSX, logActivity, slug, offeredSubjects, normalizeClassId, WHOLE_GRADE_GROUP } = api;
+  const now = new Date();
+  const A = {
+    src: 'mine', teacher: '', assign: '', cls: '', grade: '', subject: '', section: '',
+    month: `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`, dateMode: 'blank', ncols: 19, days: [0, 1, 2, 3, 4], skip: true, blanks: 0,
+    tname: null, subjectText: null, gradeText: null, semText: null, nice: true, showName: true
   };
+  const PER_PAGE = 30;
 
-  const calState = {
-    view: 'month',
-    year: 2026,
-    month: 7, // August (0-indexed)
-    weekStart: '2026-08-17',
-    hiddenTypes: new Set()
-  };
+  const aid = (a) => a.id || a._id;
+  const myCode = () => (isAdmin() ? A.teacher : (UI.teacher ? UI.teacher.code : ''));
+  const gradeOfStudent = (s) => Number(s.Grade);
+  const byName = (a, b) => natCompare(a.Name, b.Name);
 
-  const logState = {
-    loaded: false,
-    limit: 50,
-    entries: [],
-    filterWho: '',
-    filterKind: '',
-    filterText: ''
-  };
-
-  // ==========================================================================
-  // 1. ATTENDANCE
-  // ==========================================================================
-  function computeHolidayDateSet() {
-    const set = new Set();
-    for (const ev of api.state.calendar_events || []) {
-      if (ev.Holiday || ev.Type === 'Public holiday' || ev.Type === 'Term or semester break') {
-        for (const d of isoDatesBetween(ev.Start, ev.End)) set.add(d);
-      }
-    }
-    return set;
-  }
-
-  function getAttendanceDateHeaders() {
-    if (!attState.fillDates) {
-      return Array.from({ length: attState.colCount }, () => '');
-    }
-    const mIdx = MONTHS.indexOf(attState.month);
-    const holidays = computeHolidayDateSet();
-    const dates = [];
-    const cur = new Date(attState.year, mIdx, 1);
-    while (cur.getMonth() === mIdx && dates.length < attState.colCount) {
-      const dow = cur.getDay();
-      const iso = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
-      if (attState.weekdays.includes(dow) && !holidays.has(iso)) {
-        dates.push(`${cur.getDate()}/${cur.getMonth() + 1}`);
-      }
-      cur.setDate(cur.getDate() + 1);
-    }
-    while (dates.length < attState.colCount) dates.push('');
-    return dates;
-  }
-
-  function getAttendanceStudents() {
+  /** Students of one section, plus the labels printed on the sheet. */
+  function sectionFor({ cid, sub, grade, group, teacher }) {
+    const c = ctx();
     let list = [];
-    const students = api.state.students || [];
-    const subj = (api.state.subjects || []).find((s) => s.SubjectID === attState.subjectId);
-    const subjName = subj ? subj.Name : attState.subjectLabel;
-
-    if (attState.sourceType === 'my') {
-      const asgn = (api.state.teaching_assignments || []).find((a) => a.AssignmentID === attState.assignmentId);
-      if (asgn) {
-        const sObj = (api.state.subjects || []).find((s) => s.SubjectID === asgn.SubjectID);
-        const sName = sObj ? sObj.Name : '';
-        list = students.filter((stu) => {
-          if (Number(stu.Grade) !== Number(asgn.Grade)) return false;
-          if (asgn.Class) return normalizeClassId(stu.Class) === normalizeClassId(asgn.Class);
-          if (String(asgn.Group).toUpperCase() === 'ALL') return true;
-          return sName && stu.EnrolledSubjects && String(stu.EnrolledSubjects[sName] || '').toUpperCase() === String(asgn.Group).toUpperCase();
-        });
+    let subjectLabel = '', groupLabel = '', classLabel = '', gradeLabel = '';
+    if (sub) subjectLabel = sub.Name;
+    if (cid) {
+      classLabel = cid;
+      const crec = c.classById[cid];
+      const g = crec ? Number(crec.Grade) : parseInt(cid, 10);
+      gradeLabel = crec && crec.ClassName ? `${g} ${crec.ClassName}` : cid;
+      list = S.students.filter((s) => s.Class === cid);
+      if (sub) {
+        const enrolled = list.filter((s) => (s.EnrolledSubjects || {})[sub.Name] !== undefined);
+        if (enrolled.length) list = enrolled;
       }
-    } else if (attState.sourceType === 'class') {
-      list = students.filter((s) => normalizeClassId(s.Class) === normalizeClassId(attState.classId));
-    } else if (attState.sourceType === 'subject') {
-      list = students.filter((s) => {
-        if (!s.EnrolledSubjects || !s.EnrolledSubjects[subjName]) return false;
-        if (attState.groupCode) {
-          return String(s.EnrolledSubjects[subjName]).toUpperCase() === attState.groupCode.toUpperCase();
-        }
-        return true;
-      });
+    } else if (sub && group === WHOLE_GRADE_GROUP) {
+      classLabel = `Grade ${grade}`; gradeLabel = `${grade}`; groupLabel = 'Whole grade';
+      list = S.students.filter((s) => gradeOfStudent(s) === Number(grade));
+    } else if (sub && group) {
+      classLabel = `Grade ${grade}`; gradeLabel = `${grade} (group ${group})`; groupLabel = group;
+      list = S.students.filter((s) => gradeOfStudent(s) === Number(grade) && (s.EnrolledSubjects || {})[sub.Name] === group);
     }
-
-    const boys = list
-      .filter((s) => s.Gender === 'M')
-      .sort((a, b) => a.Name.localeCompare(b.Name));
-    const girls = list
-      .filter((s) => s.Gender === 'F')
-      .sort((a, b) => a.Name.localeCompare(b.Name));
-    return [...boys, ...girls];
+    if (!teacher && sub) {
+      const a = S.assignments.find((x) => x.SubjectID === sub.SubjectID && Number(x.Grade) === Number(grade) && (cid ? normalizeClassId(x.Class, Object.keys(c.classById)) === cid : x.Group === group));
+      if (a) teacher = a.TeacherCode;
+    }
+    const gOrder = (s) => { const x = String(s.Gender || '').trim().toUpperCase().slice(0, 1); return x === 'M' ? 0 : x === 'F' ? 1 : 2; };
+    return { classLabel, gradeLabel, subjectLabel, groupLabel, teacher: teacher || '', students: list.sort((x, y) => gOrder(x) - gOrder(y) || byName(x, y)) };
   }
 
-  function buildAttendancePagesHtml(students) {
-    const branding = api.getBranding();
-    const logoSrc = branding.logoDataUrl || 'icons/icon-192.png';
-    const schoolName = branding.schoolName || 'INTERNATIONAL ISLAMIC SCHOOL MALAYSIA (SECONDARY)';
-    const dateCols = getAttendanceDateHeaders();
+  function sections() {
+    const c = ctx();
+    if (A.src === 'class') {
+      return A.cls ? [sectionFor({ cid: A.cls, teacher: '' })] : [];
+    }
+    if (A.src === 'mine') {
+      const a = S.assignments.find((x) => aid(x) === A.assign);
+      if (!a) return [];
+      const sub = c.subjectById[a.SubjectID];
+      if (!sub) return [];
+      const cid = a.Class ? normalizeClassId(a.Class, Object.keys(c.classById)) : '';
+      return [sectionFor({ cid, sub, grade: a.Grade, group: a.Group, teacher: a.TeacherCode })];
+    }
+    const sub = c.subjectById[A.subject];
+    if (!A.grade || !sub) return [];
+    const codes = uniq(S.students.filter((s) => gradeOfStudent(s) === Number(A.grade) && (s.EnrolledSubjects || {})[sub.Name] !== undefined).map((s) => s.EnrolledSubjects[sub.Name])).sort(natCompare);
+    const classes = uniq(S.students.filter((s) => gradeOfStudent(s) === Number(A.grade) && (s.EnrolledSubjects || {})[sub.Name] !== undefined).map((s) => s.Class)).sort(natCompare);
+    if (A.section.startsWith('c:')) return [sectionFor({ cid: A.section.slice(2), sub, grade: A.grade })];
+    if (A.section.startsWith('g:')) return [sectionFor({ sub, grade: A.grade, group: A.section.slice(2) })];
+    if (A.section === 'allc') return classes.map((cid) => sectionFor({ cid, sub, grade: A.grade }));
+    if (A.section === 'allg') return codes.map((g) => sectionFor({ sub, grade: A.grade, group: g }));
+    return [];
+  }
+
+  function sectionChoices() {
+    const sub = ctx().subjectById[A.subject];
+    if (!A.grade || !sub) return [];
+    const enrolled = S.students.filter((s) => gradeOfStudent(s) === Number(A.grade) && (s.EnrolledSubjects || {})[sub.Name] !== undefined);
+    const codes = uniq(enrolled.map((s) => s.EnrolledSubjects[sub.Name])).sort(natCompare);
+    const classes = uniq(enrolled.map((s) => s.Class)).sort(natCompare);
+    const out = [];
+    if (classes.length) out.push({ value: 'allc', label: 'Every class, one page each' }, ...classes.map((x) => ({ value: 'c:' + x, label: 'Class ' + x })));
+    if (codes.length) out.push({ value: 'allg', label: 'Every group, one page each' }, ...codes.map((x) => ({ value: 'g:' + x, label: 'Group ' + x })));
+    return out;
+  }
+
+  /** The date columns printed in the header (blank cells like the school sheet, or dates from the calendar). */
+  function dateColumns() {
+    if (A.dateMode === 'blank') return Array.from({ length: Math.max(1, Math.min(31, Number(A.ncols) || 19)) }, () => ({ n: '', w: '' }));
+    const [y, m] = A.month.split('-').map(Number);
+    if (!y || !m) return [];
+    const last = daysInMonth(y, m - 1);
+    const first = `${y}-${pad2(m)}-01`, end = `${y}-${pad2(m)}-${pad2(last)}`;
+    const closed = A.skip ? closedDates(api, first, end) : new Set();
+    const out = [];
+    for (let d = 1; d <= last; d++) {
+      const dt = new Date(y, m - 1, d);
+      if (!A.days.includes(dowMon(dt))) continue;
+      if (closed.has(isoOf(dt))) continue;
+      out.push({ n: d, w: DOW3[dowMon(dt)] });
+    }
+    for (let i = 0; i < Number(A.blanks || 0); i++) out.push({ n: '', w: '' });
+    return out.length ? out : [{ n: '', w: '' }];
+  }
+
+  const monthName = () => { const [y, m] = A.month.split('-').map(Number); return y ? MONTHS[m - 1] : ''; };
+  const monthTitle = () => { const [y, m] = A.month.split('-').map(Number); return y ? `${MONTHS[m - 1]} ${y}` : ''; };
+  /** Semester heading worked out from the chosen month (August to December = Semester 1). */
+  const autoSemester = () => {
+    const [y, m] = A.month.split('-').map(Number);
+    if (!y) return '';
+    return m >= 7 ? `SEMESTER 1 ${y}-${y + 1}` : `SEMESTER 2 ${y - 1}-${y}`;
+  };
+  const semesterText = () => (A.semText !== null ? A.semText : autoSemester());
+  const teacherLine = (sec) => (A.tname !== null ? A.tname : (sec.teacher ? fullName(sec.teacher) : (UI.teacher ? fullName(UI.teacher.code) : '')));
+  const subjectLine = (sec) => (A.subjectText !== null ? A.subjectText : sec.subjectLabel);
+  const gradeLine = (sec) => (A.gradeText !== null ? A.gradeText : sec.gradeLabel);
+  const titleCase = (n) => String(n || '').toLocaleLowerCase().replace(/(^|[\s\-(/])(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase());
+  const nameOf = (s) => (A.nice ? titleCase(s.Name) : s.Name);
+  const genderOf = (s) => String(s.Gender || '').trim().toUpperCase().slice(0, 1);
+
+  function sheetPages() {
     const pages = [];
-    const perPage = 30;
-    const totalPages = Math.max(1, Math.ceil(students.length / perPage));
-
-    for (let p = 0; p < totalPages; p++) {
-      const slice = students.slice(p * perPage, (p + 1) * perPage);
-      const rowsHtml = [];
-      for (let i = 0; i < perPage; i++) {
-        const stu = slice[i];
-        const rowNum = p * perPage + i + 1;
-        const cells = dateCols.map(() => '<td></td>').join('');
-        rowsHtml.push(`
-          <tr>
-            <td class="num">${rowNum}</td>
-            <td class="stu-name">${stu ? esc(toTitleCaseName(stu.Name)) : ''}</td>
-            <td class="gender">${stu ? esc(stu.Gender) : ''}</td>
-            ${cells}
-            <td></td>
-          </tr>
-        `);
-      }
-
-      const dateThs = dateCols.map((d) => `<th style="width:22px;">${esc(d)}</th>`).join('');
-      const pageBreakClass = p < totalPages - 1 ? 'page-break' : '';
-      pages.push(`
-        <div class="att-sheet print-landscape-doc ${pageBreakClass}">
-          <div class="att-header-top">
-            <div><img class="att-logo" src="${esc(logoSrc)}" alt="Logo"></div>
-            <div class="att-titles">
-              <div class="school">${esc(schoolName)}</div>
-              <div class="sem">${esc(attState.heading)}</div>
-            </div>
-            <div></div>
-          </div>
-          <div class="att-meta-row">
-            <div>Subject: ${esc(attState.subjectLabel)}</div>
-            <div>Grade: ${esc(attState.gradeLabel)}</div>
-            <div>Month: ${esc(attState.month)}</div>
-          </div>
-          <table class="att-table">
-            <thead>
-              <tr>
-                <th style="width:28px;">No.</th>
-                <th style="width:230px;">Name</th>
-                <th style="width:46px;">Gender</th>
-                ${dateThs}
-                <th style="width:62px;">Total<br>Absence</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml.join('')}</tbody>
-          </table>
-          <div class="att-sigs">
-            <div>
-              <div>Prepared by:</div>
-              <div class="att-sig-prep">${esc(toTitleCaseName(attState.teacherName))}</div>
-              <div class="att-sig-line"></div>
-              <div>${esc(attState.subjectLabel || 'Subject')} Teacher</div>
-            </div>
-            <div>
-              <div>Checked by:</div>
-              <div class="att-sig-prep"></div>
-              <div class="att-sig-line"></div>
-              <div>Coordinator</div>
-            </div>
-            <div>
-              <div>Verified by:</div>
-              <div class="att-sig-prep"></div>
-              <div class="att-sig-line"></div>
-              <div>Academic Coordinator</div>
-            </div>
-            <div>
-              <div>Endorsed by:</div>
-              <div class="att-sig-prep"></div>
-              <div class="att-sig-line"></div>
-              <div>Principal</div>
-            </div>
-          </div>
-        </div>
-      `);
-    }
-    return pages.join('');
+    sections().filter((s) => s.students.length).forEach((sec) => {
+      const total = Math.max(1, Math.ceil(sec.students.length / PER_PAGE));
+      for (let ci = 0; ci < total; ci++) pages.push({ sec, chunk: sec.students.slice(ci * PER_PAGE, (ci + 1) * PER_PAGE), start: ci * PER_PAGE });
+    });
+    return pages;
   }
 
-  function renderAttendance(container) {
-    const teacher = api.state.teacher;
-    const myAssignments = teacher
-      ? (api.state.teaching_assignments || []).filter((a) => !a.removed && a.TeacherCode === teacher.TeacherCode)
-      : [];
+  function sheetHtml(p) {
+    const { sec, chunk, start } = p;
+    const cols = dateColumns();
+    const b = brand();
+    const multiClass = uniq(sec.students.map((s) => s.Class)).length > 1;
+    const dateW = 145 / cols.length;
+    const hasDates = cols.some((c) => c.n !== '');
+    const head1 = cols.map((c) => `<th class="att-d">${hasDates && c.n !== '' ? `<span>${esc(c.n)}</span><small>${esc(c.w)}</small>` : ''}</th>`).join('');
+    const rows = Array.from({ length: PER_PAGE }, (_, i) => {
+      const s = chunk[i];
+      const cells = cols.map(() => '<td></td>').join('');
+      return `<tr><td class="att-n">${start + i + 1}</td><td class="att-name">${s ? `${esc(nameOf(s))}${multiClass ? ` <span class="att-cls">${esc(s.Class)}</span>` : ''}` : ''}</td><td class="att-g">${s ? esc(genderOf(s)) : ''}</td>${cells}<td></td></tr>`;
+    }).join('');
+    const subj = subjectLine(sec);
+    const teacher = teacherLine(sec);
+    return `<section class="sheet att-sheet">
+      <header class="att-head"><div class="att-logo"><img src="${esc(b.logo)}" alt="School logo"></div>
+        <div class="att-heads"><div>${esc(b.name)}</div><div>${esc(semesterText())} : ATTENDANCE SHEET</div></div><div></div></header>
+      <div class="att-info"><span>Subject: ${esc(subj)}</span><span>Grade: ${esc(gradeLine(sec))}</span><span>Month: ${esc(monthName())}</span></div>
+      <table class="att-table"><colgroup><col style="width:8mm"><col><col style="width:17mm">${cols.map(() => `<col style="width:${dateW.toFixed(2)}mm">`).join('')}<col style="width:23.5mm"></colgroup>
+        <thead><tr><th>No.</th><th>Name</th><th>Gender</th>${head1}<th class="att-tot">Total<br>Absence</th></tr></thead>
+        <tbody>${rows}</tbody></table>
+      <div class="att-sign">
+        <div class="att-s1"><i>Prepared by:</i><div class="att-line">${A.showName ? esc(teacher) : ''}</div><span>${esc(subj ? subj + ' ' : '')}Teacher</span></div>
+        <div class="att-s2"><i>Checked by:</i><div class="att-line"></div><span>Coordinator</span></div>
+        <div class="att-s3"><i>Verified by:</i><div class="att-line"></div><span>Academic Coordinator</span></div>
+        <div class="att-s4"><i>Endorsed by:</i><div class="att-line"></div><span>Principal</span></div>
+      </div></section>`;
+  }
 
-    if (attState.sourceType === 'my' && !attState.assignmentId && myAssignments.length > 0) {
-      const first = myAssignments[0];
-      attState.assignmentId = first.AssignmentID;
-      const sObj = (api.state.subjects || []).find((s) => s.SubjectID === first.SubjectID);
-      attState.subjectLabel = sObj ? sObj.Name : first.SubjectID;
-      attState.gradeLabel = first.Class || `Grade ${first.Grade} (${first.Group || 'ALL'})`;
-      attState.teacherName = api.getTeacherFullName(teacher.TeacherCode);
-    }
+  const sheetsHtml = () => sheetPages().map(sheetHtml).join('');
 
-    const students = getAttendanceStudents();
-    const previewHtml = buildAttendancePagesHtml(students);
-
-    container.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Attendance Sheet (HR-10IN Format)</h2>
-          <div class="toolbar" style="margin:0;">
-            <button type="button" id="att-print-btn" class="btn btn-primary">Print / Save PDF (A4 Landscape)</button>
-            <button type="button" id="att-xlsx-btn" class="btn btn-outline">Export Excel (.xlsx)</button>
-          </div>
-        </div>
-
-        <div class="grid grid-4">
-          <div class="field">
-            <label for="att-source">List source</label>
-            <select id="att-source">
-              ${teacher ? '<option value="my">My subjects</option>' : ''}
-              <option value="class">Class</option>
-              <option value="subject">Subject / Group</option>
-            </select>
-          </div>
-
-          ${attState.sourceType === 'my' ? `
-            <div class="field">
-              <label for="att-asgn">Assigned class / group</label>
-              <select id="att-asgn">
-                ${myAssignments.length === 0 ? '<option value="">No assignments yet</option>' : ''}
-                ${myAssignments.map((a) => {
-                  const sObj = (api.state.subjects || []).find((s) => s.SubjectID === a.SubjectID);
-                  const lbl = `${sObj ? sObj.Name : a.SubjectID} - ${a.Class || `G${a.Grade} ${a.Group || 'ALL'}`}`;
-                  return `<option value="${esc(a.AssignmentID)}">${esc(lbl)}</option>`;
-                }).join('')}
-              </select>
-            </div>
-          ` : ''}
-
-          ${attState.sourceType === 'class' ? `
-            <div class="field">
-              <label for="att-class">Class</label>
-              <select id="att-class">
-                ${(api.state.classes || []).map((c) => {
-                  const lbl = c.ClassName ? `${c.ClassID} (${c.ClassName})` : c.ClassID;
-                  return `<option value="${esc(c.ClassID)}">${esc(lbl)}</option>`;
-                }).join('')}
-              </select>
-            </div>
-          ` : ''}
-
-          ${attState.sourceType === 'subject' ? `
-            <div class="field">
-              <label for="att-subj">Subject</label>
-              <select id="att-subj">
-                ${(api.state.subjects || []).map((s) => `<option value="${esc(s.SubjectID)}">${esc(s.Name)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="field">
-              <label for="att-grp">Group (optional)</label>
-              <input id="att-grp" class="input" value="${esc(attState.groupCode)}" placeholder="e.g. 01 or Q1">
-            </div>
-          ` : ''}
-
-          <div class="field">
-            <label for="att-month">Month</label>
-            <select id="att-month">
-              ${MONTHS.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="att-cols">Date columns</label>
-            <input id="att-cols" class="input" type="number" min="5" max="31" value="${attState.colCount}">
-          </div>
-        </div>
-
-        <div class="grid grid-4" style="margin-top:10px;">
-          <div class="field">
-            <label for="att-subj-lbl">Subject header</label>
-            <input id="att-subj-lbl" class="input" value="${esc(attState.subjectLabel)}">
-          </div>
-          <div class="field">
-            <label for="att-grade-lbl">Grade header</label>
-            <input id="att-grade-lbl" class="input" value="${esc(attState.gradeLabel)}">
-          </div>
-          <div class="field">
-            <label for="att-heading">Semester heading</label>
-            <input id="att-heading" class="input" value="${esc(attState.heading)}">
-          </div>
-          <div class="field">
-            <label for="att-teacher-name">Prepared by (optional)</label>
-            <input id="att-teacher-name" class="input" value="${esc(attState.teacherName)}" placeholder="Leave blank for signature line">
-          </div>
-        </div>
-
-        <div class="toolbar" style="margin-top:10px; margin-bottom:0;">
-          <label style="display:flex;align-items:center;gap:6px;font-size:0.86rem;">
-            <input type="checkbox" id="att-fill-dates" ${attState.fillDates ? 'checked' : ''}>
-            Fill date headers automatically (skip holidays and breaks from Calendar)
-          </label>
-          ${attState.fillDates ? `
-            <span class="pill-row">
-              ${[1, 2, 3, 4, 5].map((d) => `
-                <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:3px;">
-                  <input type="checkbox" class="att-wd" value="${d}" ${attState.weekdays.includes(d) ? 'checked' : ''}>
-                  ${WEEKDAYS_SHORT[d]}
-                </label>
-              `).join('')}
-            </span>
-          ` : ''}
-          <span class="badge badge-muted">${students.length} student(s), ${Math.max(1, Math.ceil(students.length / 30))} page(s)</span>
-        </div>
-      </div>
-
-      <div class="att-preview-wrap">
-        ${previewHtml}
-      </div>
-    `;
-
-    const selSource = container.querySelector('#att-source');
-    selSource.value = attState.sourceType;
-    selSource.addEventListener('change', (e) => {
-      attState.sourceType = e.target.value;
-      renderAttendance(container);
+  function build() {
+    const root = $('#view-attendance');
+    root.innerHTML = `<div class="panel"><h2>Attendance sheet</h2>
+      <div id="at-controls"></div></div>
+      <div class="panel"><div class="toolbar"><b id="at-sum"></b><span class="spacer"></span>
+        <button type="button" class="btn btn-primary" data-act="pdf">Print / save as PDF</button>
+        <button type="button" class="btn" data-act="xlsx">Download Excel</button></div>
+      <div class="att-screen" id="at-preview"></div></div>`;
+    const reset = () => { A.tname = null; A.subjectText = null; A.gradeText = null; };
+    root.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.name === 'at-src') { A.src = t.value; A.assign = ''; reset(); refresh(); }
+      else if (t.id === 'at-teacher') { A.teacher = t.value; A.assign = ''; reset(); refresh(); }
+      else if (t.id === 'at-assign') { A.assign = t.value; reset(); refresh(); }
+      else if (t.id === 'at-cls') { A.cls = t.value; reset(); refresh(); }
+      else if (t.id === 'at-grade') { A.grade = t.value; A.subject = ''; A.section = ''; reset(); refresh(); }
+      else if (t.id === 'at-subject') { A.subject = t.value; A.section = ''; reset(); refresh(); }
+      else if (t.id === 'at-section') { A.section = t.value; reset(); refresh(); }
+      else if (t.id === 'at-month') { A.month = t.value || A.month; A.semText = null; refresh(); }
+      else if (t.name === 'at-dm') { A.dateMode = t.value; refresh(); }
+      else if (t.id === 'at-ncols') { A.ncols = Math.max(1, Math.min(31, Number(t.value) || 19)); refresh(); }
+      else if (t.id === 'at-skip') { A.skip = t.checked; refresh(); }
+      else if (t.id === 'at-blanks') { A.blanks = Math.max(0, Math.min(10, Number(t.value) || 0)); refresh(); }
+      else if (t.id === 'at-nice') { A.nice = t.checked; refresh(); }
+      else if (t.id === 'at-showname') { A.showName = t.checked; refresh(); }
+      else if (t.dataset && t.dataset.atDay !== undefined) { A.days = $$('[data-at-day]:checked', root).map((i) => Number(i.dataset.atDay)); refresh(); }
     });
-
-    const selAsgn = container.querySelector('#att-asgn');
-    if (selAsgn) {
-      selAsgn.value = attState.assignmentId;
-      selAsgn.addEventListener('change', (e) => {
-        attState.assignmentId = e.target.value;
-        const asgn = myAssignments.find((a) => a.AssignmentID === attState.assignmentId);
-        if (asgn) {
-          const sObj = (api.state.subjects || []).find((s) => s.SubjectID === asgn.SubjectID);
-          const cObj = (api.state.classes || []).find((c) => c.ClassID === asgn.Class);
-          attState.subjectLabel = sObj ? sObj.Name : asgn.SubjectID;
-          attState.gradeLabel = cObj && cObj.ClassName ? `${cObj.Grade} ${cObj.ClassName}` : (asgn.Class || `Grade ${asgn.Grade}`);
-        }
-        renderAttendance(container);
-      });
-    }
-
-    const selCls = container.querySelector('#att-class');
-    if (selCls) {
-      selCls.value = attState.classId;
-      selCls.addEventListener('change', (e) => {
-        attState.classId = e.target.value;
-        const cObj = (api.state.classes || []).find((c) => c.ClassID === attState.classId);
-        attState.gradeLabel = cObj && cObj.ClassName ? `${cObj.Grade} ${cObj.ClassName}` : attState.classId;
-        renderAttendance(container);
-      });
-    }
-
-    const selSubj = container.querySelector('#att-subj');
-    if (selSubj) {
-      selSubj.value = attState.subjectId;
-      selSubj.addEventListener('change', (e) => {
-        attState.subjectId = e.target.value;
-        const sObj = (api.state.subjects || []).find((s) => s.SubjectID === attState.subjectId);
-        attState.subjectLabel = sObj ? sObj.Name : attState.subjectId;
-        renderAttendance(container);
-      });
-    }
-
-    const grpInp = container.querySelector('#att-grp');
-    if (grpInp) {
-      grpInp.addEventListener('change', (e) => {
-        attState.groupCode = e.target.value.trim();
-        renderAttendance(container);
-      });
-    }
-
-    const selMonth = container.querySelector('#att-month');
-    selMonth.value = attState.month;
-    selMonth.addEventListener('change', (e) => {
-      attState.month = e.target.value;
-      const mIdx = MONTHS.indexOf(attState.month);
-      attState.year = mIdx >= 7 ? 2026 : 2027;
-      if (!attState.headingEdited) {
-        attState.heading = getSemesterHeading(attState.month, 2026);
-      }
-      renderAttendance(container);
+    root.addEventListener('input', (e) => {
+      const id = e.target.id;
+      if (id === 'at-tname') A.tname = e.target.value;
+      else if (id === 'at-subj') A.subjectText = e.target.value;
+      else if (id === 'at-gr') A.gradeText = e.target.value;
+      else if (id === 'at-sem') A.semText = e.target.value;
+      else return;
+      paintPreview();
     });
-
-    container.querySelector('#att-cols').addEventListener('change', (e) => {
-      attState.colCount = Math.max(5, Math.min(31, Number(e.target.value) || 19));
-      renderAttendance(container);
-    });
-    container.querySelector('#att-subj-lbl').addEventListener('input', (e) => {
-      attState.subjectLabel = e.target.value;
-    });
-    container.querySelector('#att-grade-lbl').addEventListener('input', (e) => {
-      attState.gradeLabel = e.target.value;
-    });
-    container.querySelector('#att-heading').addEventListener('input', (e) => {
-      attState.heading = e.target.value;
-      attState.headingEdited = true;
-    });
-    container.querySelector('#att-teacher-name').addEventListener('input', (e) => {
-      attState.teacherName = e.target.value;
-    });
-
-    container.querySelector('#att-fill-dates').addEventListener('change', (e) => {
-      attState.fillDates = e.target.checked;
-      renderAttendance(container);
-    });
-    container.querySelectorAll('.att-wd').forEach((cb) => {
-      cb.addEventListener('change', () => {
-        attState.weekdays = Array.from(container.querySelectorAll('.att-wd:checked')).map((el) => Number(el.value));
-        renderAttendance(container);
-      });
-    });
-
-    container.querySelector('#att-print-btn').addEventListener('click', async () => {
-      const html = buildAttendancePagesHtml(getAttendanceStudents());
-      api.printHtml(html, true);
-      await api.recordActivity('attendance', `Printed attendance sheet (${attState.subjectLabel}, ${attState.gradeLabel}, ${attState.month})`);
-    });
-
-    container.querySelector('#att-xlsx-btn').addEventListener('click', async () => {
-      const stus = getAttendanceStudents();
-      const branding = api.getBranding();
-      const dateCols = getAttendanceDateHeaders();
-      const rows = [
-        [branding.schoolName || 'INTERNATIONAL ISLAMIC SCHOOL MALAYSIA (SECONDARY)'],
-        [attState.heading],
-        [`Subject: ${attState.subjectLabel}`, '', `Grade: ${attState.gradeLabel}`, '', `Month: ${attState.month}`],
-        [],
-        ['No.', 'Name', 'Gender', ...dateCols, 'Total Absence']
-      ];
-      const totalRows = Math.max(30, stus.length);
-      for (let i = 0; i < totalRows; i++) {
-        const s = stus[i];
-        rows.push([
-          i + 1,
-          s ? toTitleCaseName(s.Name) : '',
-          s ? s.Gender : '',
-          ...dateCols.map(() => ''),
-          ''
-        ]);
-      }
-      rows.push([]);
-      rows.push(['Prepared by:', toTitleCaseName(attState.teacherName), '', 'Checked by:', '', 'Verified by:', '', 'Endorsed by:']);
-      rows.push([`${attState.subjectLabel || 'Subject'} Teacher`, '', '', 'Coordinator', '', 'Academic Coordinator', '', 'Principal']);
-      const blob = buildXlsxBlob('Attendance', rows);
-      api.downloadBlob(blob, `attendance_${attState.gradeLabel.replace(/[^a-z0-9]+/gi, '_')}_${attState.month}.xlsx`);
-      await api.recordActivity('attendance', `Exported attendance Excel (${attState.subjectLabel}, ${attState.gradeLabel})`);
+    bindActions(root, {
+      pdf: () => {
+        const html = sheetsHtml();
+        if (!html) { toast('Choose a class, group or subject with students first.', 'info'); return; }
+        logActivity('attendance.print', `Attendance sheet ${summaryText()}`);
+        printHtml(html, { orientation: 'landscape' });
+      },
+      xlsx: () => exportXlsx()
     });
   }
 
-  // ==========================================================================
-  // 2. ACADEMIC CALENDAR
-  // ==========================================================================
-  function getEventColor(ev) {
-    if (ev.Color) return ev.Color;
-    const found = CALENDAR_EVENT_TYPES.find((t) => t.type === ev.Type);
-    return found ? found.color : '#94a3b8';
+  const summaryText = () => sections().map((s) => [s.classLabel, s.subjectLabel, s.groupLabel].filter(Boolean).join(' ')).join('; ') + ' ' + monthTitle();
+
+  function mineOptions() {
+    const code = myCode();
+    return S.assignments.filter((a) => a.TeacherCode === code).sort((x, y) => natCompare(x.SubjectID, y.SubjectID) || natCompare(x.Grade, y.Grade) || natCompare(x.Class || x.Group, y.Class || y.Group))
+      .map((a) => ({ value: aid(a), label: `${a.SubjectID} - ${a.Class ? 'Class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'Grade ' + a.Grade + ' whole grade' : 'Grade ' + a.Grade + ' group ' + a.Group}` }));
   }
 
-  function getVisibleCalendarEvents() {
-    return (api.state.calendar_events || [])
-      .filter((ev) => !calState.hiddenTypes.has(ev.Type || 'Other event'))
-      .sort((a, b) => String(a.Start).localeCompare(String(b.Start)));
+  function paintPreview() {
+    const root = $('#view-attendance');
+    if (!root || !$('#at-preview', root)) return;
+    const pages = sheetPages();
+    const cols = dateColumns();
+    const secs = sections();
+    const total = secs.reduce((n, s) => n + s.students.length, 0);
+    $('#at-sum', root).textContent = pages.length ? `${total} student(s), ${pages.length} page(s), ${cols.length} date column(s)` : 'Nothing chosen yet';
+    $('#at-preview', root).innerHTML = pages.length
+      ? `<p class="muted small">Preview of the first page (${pages.length} page(s) in total).</p><div class="att-scroll">${sheetHtml(pages[0])}</div>`
+      : '<p class="empty">Choose a class, one of your subjects or a group to preview the attendance sheet.</p>';
   }
 
-  function eventsOnDate(iso, events) {
-    return events.filter((ev) => ev.Start <= iso && (ev.End || ev.Start) >= iso);
-  }
-
-  function buildMonthGridHtml(year, monthIdx, events, compact = false) {
-    const first = new Date(year, monthIdx, 1);
-    const startOffset = (first.getDay() + 6) % 7; // Monday first
-    const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
-    const cells = [];
-
-    for (let i = 0; i < startOffset; i++) {
-      cells.push(compact ? '<div class="cal-mini-day"></div>' : '<div class="cal-day-cell out-month"></div>');
-    }
-
-    for (let d = 1; d <= daysInMonth; d++) {
-      const iso = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      const dayEvents = eventsOnDate(iso, events);
-      if (compact) {
-        const bg = dayEvents.length > 0 ? getEventColor(dayEvents[0]) : 'transparent';
-        const title = dayEvents.map((e) => e.Title).join('; ');
-        cells.push(`<div class="cal-mini-day" style="background:${esc(bg)};" title="${esc(title)}">${d}</div>`);
-      } else {
-        const chips = dayEvents.map((ev) => {
-          const bg = getEventColor(ev);
-          return `<div class="cal-event-chip" data-ev-id="${esc(ev.EventID)}" style="background:${esc(bg)};color:#0f172a;" title="${esc(ev.Title)}">${esc(ev.Title)}</div>`;
-        }).join('');
-        cells.push(`
-          <div class="cal-day-cell" data-date="${iso}">
-            <div class="cal-day-num">${d}</div>
-            ${chips}
-          </div>
-        `);
-      }
-    }
-
-    if (compact) {
-      return `
-        <div class="cal-mini-month">
-          <div class="cal-mini-title">${MONTHS[monthIdx]} ${year}</div>
-          <div class="cal-mini-days">
-            <div>Mo</div><div>Tu</div><div>We</div><div>Th</div><div>Fr</div><div>Sa</div><div>Su</div>
-            ${cells.join('')}
-          </div>
-        </div>
-      `;
-    }
-
-    return `
-      <div class="cal-grid">
-        <div class="cal-head-cell">Mon</div>
-        <div class="cal-head-cell">Tue</div>
-        <div class="cal-head-cell">Wed</div>
-        <div class="cal-head-cell">Thu</div>
-        <div class="cal-head-cell">Fri</div>
-        <div class="cal-head-cell">Sat</div>
-        <div class="cal-head-cell">Sun</div>
-        ${cells.join('')}
-      </div>
-    `;
-  }
-
-  function openCalendarEventModal(existing, presetDate = '') {
-    const isAdmin = api.isAdmin();
-    const ev = existing || {
-      EventID: `ev-${Date.now()}`,
-      Title: '',
-      Start: presetDate || `${calState.year}-${String(calState.month + 1).padStart(2, '0')}-01`,
-      End: presetDate || `${calState.year}-${String(calState.month + 1).padStart(2, '0')}-01`,
-      AllDay: true,
-      StartTime: '',
-      EndTime: '',
-      Type: 'Other event',
-      Color: '#94a3b8',
-      Notes: '',
-      Holiday: false
-    };
-
-    const bodyHtml = isAdmin
-      ? `
-        <div class="grid grid-2">
-          <div class="field"><label>Title</label><input id="ev-title" class="input" value="${esc(ev.Title)}"></div>
-          <div class="field"><label>Type</label>
-            <select id="ev-type">
-              ${CALENDAR_EVENT_TYPES.map((t) => `<option value="${esc(t.type)}" ${t.type === ev.Type ? 'selected' : ''}>${esc(t.type)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Start date</label><input id="ev-start" type="date" class="input" value="${esc(ev.Start)}"></div>
-          <div class="field"><label>End date</label><input id="ev-end" type="date" class="input" value="${esc(ev.End || ev.Start)}"></div>
-          <div class="field"><label>Colour</label><input id="ev-color" type="color" class="input" value="${esc(getEventColor(ev))}"></div>
-          <div class="field">
-            <label>Options</label>
-            <div class="pill-row">
-              <label><input id="ev-allday" type="checkbox" ${ev.AllDay !== false ? 'checked' : ''}> All day</label>
-              <label><input id="ev-holiday" type="checkbox" ${ev.Holiday ? 'checked' : ''}> Holiday</label>
-            </div>
-          </div>
-          <div class="field"><label>Start time</label><input id="ev-stime" type="time" class="input" value="${esc(ev.StartTime || '')}"></div>
-          <div class="field"><label>End time</label><input id="ev-etime" type="time" class="input" value="${esc(ev.EndTime || '')}"></div>
-        </div>
-        <div class="field" style="margin-top:10px;"><label>Notes</label><textarea id="ev-notes">${esc(ev.Notes || '')}</textarea></div>
-      `
-      : `
-        <p><strong>${esc(ev.Title)}</strong></p>
-        <p class="muted">Dates: ${esc(ev.Start)}${ev.End && ev.End !== ev.Start ? ` to ${esc(ev.End)}` : ''}</p>
-        <p class="muted">Type: ${esc(ev.Type)}${ev.Holiday ? ' (Holiday / Break)' : ''}</p>
-        ${ev.StartTime ? `<p class="muted">Time: ${esc(ev.StartTime)}${ev.EndTime ? ` - ${esc(ev.EndTime)}` : ''}</p>` : ''}
-        ${ev.Notes ? `<p>${esc(ev.Notes)}</p>` : ''}
-      `;
-
-    api.openModal({
-      title: isAdmin ? (existing ? 'Edit Calendar Event' : 'Add Calendar Event') : 'Calendar Event',
-      bodyHtml,
-      footerButtons: isAdmin
-        ? [
-            ...(existing
-              ? [{
-                  label: 'Delete',
-                  className: 'btn btn-danger',
-                  onClick: async (close) => {
-                    await api.data.remove('calendar_events', ev.EventID);
-                    await api.refreshTable('calendar_events');
-                    await api.recordActivity('other', `Deleted calendar event: ${ev.Title}`);
-                    close();
-                    api.rerender();
-                  }
-                }]
-              : []),
-            {
-              label: 'Save event',
-              className: 'btn btn-primary',
-              onClick: async (close, modalEl) => {
-                const title = modalEl.querySelector('#ev-title').value.trim();
-                const start = modalEl.querySelector('#ev-start').value;
-                if (!title || !start) {
-                  api.toast('Title and start date are required.', 'error');
-                  return;
-                }
-                const updated = {
-                  EventID: ev.EventID,
-                  Title: title,
-                  Start: start,
-                  End: modalEl.querySelector('#ev-end').value || start,
-                  AllDay: modalEl.querySelector('#ev-allday').checked,
-                  StartTime: modalEl.querySelector('#ev-stime').value,
-                  EndTime: modalEl.querySelector('#ev-etime').value,
-                  Type: modalEl.querySelector('#ev-type').value,
-                  Color: modalEl.querySelector('#ev-color').value,
-                  Holiday: modalEl.querySelector('#ev-holiday').checked,
-                  Notes: modalEl.querySelector('#ev-notes').value.trim()
-                };
-                await api.data.upsert('calendar_events', [updated]);
-                await api.refreshTable('calendar_events');
-                await api.recordActivity('other', `Saved calendar event: ${updated.Title}`);
-                close();
-                api.rerender();
-              }
-            }
-          ]
-        : [],
-      onMount: (modalEl) => {
-        const typeEl = modalEl.querySelector('#ev-type');
-        const colEl = modalEl.querySelector('#ev-color');
-        if (typeEl && colEl) {
-          typeEl.addEventListener('change', () => {
-            const found = CALENDAR_EVENT_TYPES.find((t) => t.type === typeEl.value);
-            if (found) colEl.value = found.color;
-          });
-        }
-      }
-    });
-  }
-
-  function exportCalendarIcs(events) {
-    const lines = [
-      'BEGIN:VCALENDAR',
-      'VERSION:2.0',
-      'PRODID:-//IISM Academic Manager//EN'
-    ];
-    for (const ev of events) {
-      const s = String(ev.Start || '').replace(/-/g, '');
-      if (!s) continue;
-      const endDate = new Date(`${ev.End || ev.Start}T00:00:00`);
-      endDate.setDate(endDate.getDate() + 1);
-      const e = endDate.toISOString().slice(0, 10).replace(/-/g, '');
-      lines.push('BEGIN:VEVENT');
-      lines.push(`UID:${ev.EventID}@iism`);
-      lines.push(`DTSTART;VALUE=DATE:${s}`);
-      lines.push(`DTEND;VALUE=DATE:${e}`);
-      lines.push(`SUMMARY:${ev.Title}`);
-      if (ev.Notes) lines.push(`DESCRIPTION:${ev.Notes}`);
-      lines.push('END:VEVENT');
-    }
-    lines.push('END:VCALENDAR');
-    api.downloadText(lines.join('\r\n'), 'iism-academic-calendar.ics', 'text/calendar');
-  }
-
-  function exportCalendarPng(events) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1400;
-    canvas.height = 960;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 24px Arial';
-    ctx.fillText(`IISM Academic Calendar - ${MONTHS[calState.month]} ${calState.year}`, 36, 44);
-
-    const headers = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const startX = 36;
-    const startY = 70;
-    const colW = (canvas.width - 72) / 7;
-    const rowH = 140;
-
-    ctx.font = 'bold 14px Arial';
-    for (let c = 0; c < 7; c++) {
-      ctx.fillStyle = '#f1f5f9';
-      ctx.fillRect(startX + c * colW, startY, colW, 32);
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.strokeRect(startX + c * colW, startY, colW, 32);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillText(headers[c], startX + c * colW + 10, startY + 21);
-    }
-
-    const first = new Date(calState.year, calState.month, 1);
-    const offset = (first.getDay() + 6) % 7;
-    const days = new Date(calState.year, calState.month + 1, 0).getDate();
-    for (let d = 1; d <= days; d++) {
-      const idx = offset + d - 1;
-      const r = Math.floor(idx / 7);
-      const c = idx % 7;
-      const x = startX + c * colW;
-      const y = startY + 32 + r * rowH;
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.strokeRect(x, y, colW, rowH);
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 13px Arial';
-      ctx.fillText(String(d), x + 8, y + 18);
-
-      const iso = `${calState.year}-${String(calState.month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      const dayEvs = eventsOnDate(iso, events).slice(0, 4);
-      dayEvs.forEach((ev, k) => {
-        ctx.fillStyle = getEventColor(ev);
-        ctx.fillRect(x + 6, y + 26 + k * 24, colW - 12, 20);
-        ctx.fillStyle = '#0f172a';
-        ctx.font = '11px Arial';
-        ctx.fillText(ev.Title.slice(0, 22), x + 10, y + 40 + k * 24);
-      });
-    }
-
-    canvas.toBlob((blob) => {
-      if (blob) api.downloadBlob(blob, `calendar_${calState.year}_${calState.month + 1}.png`);
-    });
-  }
-
-  function renderCalendar(container) {
-    const isAdmin = api.isAdmin();
-    const events = getVisibleCalendarEvents();
-    const branding = api.getBranding();
-
-    let bodyHtml = '';
-    if (calState.view === 'month') {
-      bodyHtml = buildMonthGridHtml(calState.year, calState.month, events, false);
-    } else if (calState.view === 'week') {
-      const start = new Date(`${calState.weekStart}T00:00:00`);
-      const rows = [];
-      for (let i = 0; i < 7; i++) {
-        const dt = new Date(start);
-        dt.setDate(start.getDate() + i);
-        const iso = dt.toISOString().slice(0, 10);
-        const evs = eventsOnDate(iso, events);
-        rows.push(`
-          <div class="item-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>${WEEKDAYS_SHORT[dt.getDay()]} ${iso}</strong>
-              ${isAdmin ? `<button type="button" class="btn btn-sm cal-add-day" data-date="${iso}">Add</button>` : ''}
-            </div>
-            <div class="pill-row">
-              ${evs.length === 0 ? '<span class="muted">No scheduled events</span>' : evs.map((ev) => `
-                <span class="badge cal-event-chip" data-ev-id="${esc(ev.EventID)}" style="background:${esc(getEventColor(ev))};color:#0f172a;">${esc(ev.Title)}</span>
-              `).join('')}
-            </div>
-          </div>
-        `);
-      }
-      bodyHtml = `<div class="grid">${rows.join('')}</div>`;
-    } else {
-      // Academic Year view: Aug 2026 to Aug 2027 (12 or 13 months)
-      const monthsList = [];
-      for (let i = 0; i < 12; i++) {
-        const m = (7 + i) % 12;
-        const y = 7 + i >= 12 ? calState.year + 1 : calState.year;
-        monthsList.push(buildMonthGridHtml(y, m, events, true));
-      }
-      bodyHtml = `<div class="cal-year-grid">${monthsList.join('')}</div>`;
-    }
-
-    container.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Academic Calendar</h2>
-          <div class="toolbar" style="margin:0;">
-            <button type="button" class="btn btn-sm ${calState.view === 'month' ? 'btn-primary' : ''}" data-cal-view="month">Month</button>
-            <button type="button" class="btn btn-sm ${calState.view === 'week' ? 'btn-primary' : ''}" data-cal-view="week">Week</button>
-            <button type="button" class="btn btn-sm ${calState.view === 'year' ? 'btn-primary' : ''}" data-cal-view="year">Year</button>
-            ${isAdmin ? '<button type="button" id="cal-add-btn" class="btn btn-primary btn-sm">Add event</button>' : ''}
-          </div>
-        </div>
-
-        <div class="toolbar">
-          ${calState.view === 'month' ? `
-            <button type="button" id="cal-prev" class="btn btn-sm">Prev</button>
-            <strong>${MONTHS[calState.month]} ${calState.year}</strong>
-            <button type="button" id="cal-next" class="btn btn-sm">Next</button>
-          ` : calState.view === 'week' ? `
-            <button type="button" id="cal-w-prev" class="btn btn-sm">Prev week</button>
-            <input id="cal-week-date" type="date" class="input" value="${esc(calState.weekStart)}">
-            <button type="button" id="cal-w-next" class="btn btn-sm">Next week</button>
-          ` : `
-            <button type="button" id="cal-y-prev" class="btn btn-sm">Prev year</button>
-            <strong>${calState.year} / ${calState.year + 1}</strong>
-            <button type="button" id="cal-y-next" class="btn btn-sm">Next year</button>
-          `}
-
-          <button type="button" id="cal-pdf-btn" class="btn btn-sm">Print PDF (Landscape)</button>
-          <button type="button" id="cal-png-btn" class="btn btn-sm">Export PNG</button>
-          <button type="button" id="cal-csv-btn" class="btn btn-sm">Export CSV</button>
-          <button type="button" id="cal-ics-btn" class="btn btn-sm">Export ICS</button>
-          ${isAdmin ? `
-            <label class="btn btn-sm btn-outline" style="cursor:pointer;">
-              Import CSV / ICS
-              <input id="cal-import-file" type="file" accept=".csv,.ics" class="hidden">
-            </label>
-          ` : ''}
-        </div>
-
-        <div class="pill-row" style="margin-bottom:12px;">
-          ${CALENDAR_EVENT_TYPES.map((t) => {
-            const visible = !calState.hiddenTypes.has(t.type);
-            return `
-              <label class="badge" style="background:${esc(t.color)};color:${esc(t.textColor)};cursor:pointer;">
-                <input type="checkbox" class="cal-legend-cb" value="${esc(t.type)}" ${visible ? 'checked' : ''} style="margin-right:4px;">
-                ${esc(t.type)}
-              </label>
-            `;
-          }).join('')}
-        </div>
-
-        ${bodyHtml}
-      </div>
-    `;
-
-    container.querySelectorAll('[data-cal-view]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        calState.view = btn.dataset.calView;
-        renderCalendar(container);
-      });
-    });
-
-    const prev = container.querySelector('#cal-prev');
-    const next = container.querySelector('#cal-next');
-    if (prev) prev.addEventListener('click', () => {
-      calState.month -= 1;
-      if (calState.month < 0) { calState.month = 11; calState.year -= 1; }
-      renderCalendar(container);
-    });
-    if (next) next.addEventListener('click', () => {
-      calState.month += 1;
-      if (calState.month > 11) { calState.month = 0; calState.year += 1; }
-      renderCalendar(container);
-    });
-
-    const wPrev = container.querySelector('#cal-w-prev');
-    const wNext = container.querySelector('#cal-w-next');
-    const wInp = container.querySelector('#cal-week-date');
-    if (wPrev) wPrev.addEventListener('click', () => {
-      const d = new Date(`${calState.weekStart}T00:00:00`);
-      d.setDate(d.getDate() - 7);
-      calState.weekStart = d.toISOString().slice(0, 10);
-      renderCalendar(container);
-    });
-    if (wNext) wNext.addEventListener('click', () => {
-      const d = new Date(`${calState.weekStart}T00:00:00`);
-      d.setDate(d.getDate() + 7);
-      calState.weekStart = d.toISOString().slice(0, 10);
-      renderCalendar(container);
-    });
-    if (wInp) wInp.addEventListener('change', (e) => {
-      calState.weekStart = e.target.value;
-      renderCalendar(container);
-    });
-
-    const yPrev = container.querySelector('#cal-y-prev');
-    const yNext = container.querySelector('#cal-y-next');
-    if (yPrev) yPrev.addEventListener('click', () => { calState.year -= 1; renderCalendar(container); });
-    if (yNext) yNext.addEventListener('click', () => { calState.year += 1; renderCalendar(container); });
-
-    container.querySelectorAll('.cal-legend-cb').forEach((cb) => {
-      cb.addEventListener('change', () => {
-        if (cb.checked) calState.hiddenTypes.delete(cb.value);
-        else calState.hiddenTypes.add(cb.value);
-        renderCalendar(container);
-      });
-    });
-
-    const addBtn = container.querySelector('#cal-add-btn');
-    if (addBtn) addBtn.addEventListener('click', () => openCalendarEventModal(null));
-
-    container.querySelectorAll('.cal-event-chip').forEach((chip) => {
-      chip.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const ev = (api.state.calendar_events || []).find((x) => x.EventID === chip.dataset.evId);
-        if (ev) openCalendarEventModal(ev);
-      });
-    });
-
-    if (isAdmin) {
-      container.querySelectorAll('.cal-day-cell[data-date], .cal-add-day[data-date]').forEach((el) => {
-        el.addEventListener('click', () => openCalendarEventModal(null, el.dataset.date));
-      });
-    }
-
-    container.querySelector('#cal-csv-btn').addEventListener('click', () => {
-      const rows = [
-        ['Title', 'Start', 'End', 'Start Time', 'End Time', 'Type', 'Colour', 'Holiday', 'Notes'],
-        ...events.map((ev) => [ev.Title, ev.Start, ev.End, ev.StartTime, ev.EndTime, ev.Type, getEventColor(ev), ev.Holiday ? 'true' : 'false', ev.Notes])
-      ];
-      api.downloadText(toCsv(rows), 'iism-academic-calendar.csv', 'text/csv');
-    });
-
-    container.querySelector('#cal-ics-btn').addEventListener('click', () => exportCalendarIcs(events));
-    container.querySelector('#cal-png-btn').addEventListener('click', () => exportCalendarPng(events));
-
-    container.querySelector('#cal-pdf-btn').addEventListener('click', () => {
-      const logoSrc = branding.logoDataUrl || 'icons/icon-192.png';
-      const monthsHtml = [];
-      for (let i = 0; i < 12; i++) {
-        const m = (7 + i) % 12;
-        const y = 7 + i >= 12 ? calState.year + 1 : calState.year;
-        monthsHtml.push(buildMonthGridHtml(y, m, events, true));
-      }
-      const listRows = events.map((ev) => `
-        <tr>
-          <td>${esc(ev.Start)}</td>
-          <td>${esc(ev.End || ev.Start)}</td>
-          <td>${esc(ev.Title)}</td>
-          <td>${esc(ev.Type)}</td>
-          <td>${ev.Holiday ? 'Yes' : 'No'}</td>
-        </tr>
-      `).join('');
-
-      const html = `
-        <div class="print-landscape-doc page-break">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <img src="${esc(logoSrc)}" style="height:38px;" alt="Logo">
-            <div style="text-align:center;">
-              <div style="font-weight:700;font-size:15px;">${esc(branding.schoolName || 'INTERNATIONAL ISLAMIC SCHOOL MALAYSIA (SECONDARY)')}</div>
-              <div style="font-size:12px;">ACADEMIC CALENDAR ${calState.year}/${calState.year + 1}</div>
-            </div>
-            <div style="width:60px;"></div>
-          </div>
-          <div class="cal-year-grid" style="grid-template-columns:repeat(4,1fr);gap:6px;">${monthsHtml.join('')}</div>
-        </div>
-        <div class="print-landscape-doc">
-          <h3 style="margin:0 0 8px;">Calendar Events List (${events.length})</h3>
-          <table class="data-table" style="font-size:10px;">
-            <thead><tr><th>Start</th><th>End</th><th>Title</th><th>Type</th><th>Holiday</th></tr></thead>
-            <tbody>${listRows}</tbody>
-          </table>
-        </div>
-      `;
-      api.printHtml(html, true);
-    });
-
-    const impInp = container.querySelector('#cal-import-file');
-    if (impInp) {
-      impInp.addEventListener('change', async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const text = await file.text();
-        let imported = [];
-        if (file.name.toLowerCase().endsWith('.ics')) {
-          imported = parseIcsEvents(text);
-        } else {
-          const rows = parseCsv(text);
-          if (rows.length < 2) {
-            api.toast('CSV has no event rows.', 'error');
-            return;
-          }
-          const hdr = rows[0].map((h) => String(h || '').trim().toLowerCase());
-          const col = (...names) => hdr.findIndex((h) => names.some((n) => h === n));
-          const iTitle = col('title', 'subject');
-          const iStart = col('start', 'start date');
-          const iEnd = col('end', 'end date');
-          const iST = col('start time');
-          const iET = col('end time');
-          const iType = col('type');
-          const iColor = col('colour', 'color');
-          const iHol = col('holiday');
-          const iNotes = col('notes', 'description');
-          const iAllDay = col('all day event', 'allday');
-
-          if (iTitle < 0 || iStart < 0) {
-            api.toast('CSV must include Title (or Subject) and Start (or Start Date) columns.', 'error');
-            return;
-          }
-          for (let i = 1; i < rows.length; i++) {
-            const r = rows[i];
-            const title = String(r[iTitle] || '').trim();
-            const start = parseGoogleOrCsvDate(r[iStart]);
-            if (!title || !start) continue;
-            const end = iEnd >= 0 ? (parseGoogleOrCsvDate(r[iEnd]) || start) : start;
-            const type = iType >= 0 && r[iType] ? r[iType].trim() : 'Other event';
-            const typeDef = CALENDAR_EVENT_TYPES.find((t) => t.type.toLowerCase() === type.toLowerCase());
-            const hol = iHol >= 0 ? /true|yes|1/i.test(String(r[iHol])) : false;
-            imported.push({
-              EventID: `imp-${start}-${i}-${Date.now()}`,
-              Title: title,
-              Start: start,
-              End: end,
-              AllDay: iAllDay >= 0 ? !/false|0|no/i.test(String(r[iAllDay])) : !(iST >= 0 && r[iST]),
-              StartTime: iST >= 0 ? String(r[iST] || '').trim() : '',
-              EndTime: iET >= 0 ? String(r[iET] || '').trim() : '',
-              Type: typeDef ? typeDef.type : 'Other event',
-              Color: iColor >= 0 && r[iColor] ? r[iColor].trim() : (typeDef ? typeDef.color : '#94a3b8'),
-              Holiday: hol,
-              Notes: iNotes >= 0 ? String(r[iNotes] || '').trim() : ''
-            });
-          }
-        }
-        if (imported.length === 0) {
-          api.toast('No valid events found in file.', 'error');
-          return;
-        }
-        await api.data.upsert('calendar_events', imported);
-        await api.refreshTable('calendar_events');
-        await api.recordActivity('other', `Imported ${imported.length} calendar events`);
-        api.toast(`Imported ${imported.length} calendar event(s).`, 'ok');
-        renderCalendar(container);
-      });
-    }
-  }
-
-  // ==========================================================================
-  // 3. ACTIVITY LOG (Admin only, on-demand load)
-  // ==========================================================================
-  function getFilteredLogEntries() {
-    return (logState.entries || []).filter((e) => {
-      if (logState.filterWho && e.who !== logState.filterWho) return false;
-      if (logState.filterKind && e.kind !== logState.filterKind) return false;
-      if (logState.filterText) {
-        const q = logState.filterText.toLowerCase();
-        if (!String(e.text).toLowerCase().includes(q) && !String(e.who).toLowerCase().includes(q)) return false;
-      }
-      return true;
-    });
-  }
-
-  function renderActivityLog(container) {
-    if (!api.isAdmin()) {
-      container.innerHTML = '<div class="card">Sign in as admin to view the activity log.</div>';
+  function refresh() {
+    const root = $('#view-attendance');
+    if (!root || !$('#at-controls', root)) return;
+    const c = ctx();
+    if (!isAdmin() && !UI.teacher) {
+      $('#at-controls', root).innerHTML = '<p class="muted">Teacher sign in is needed to make attendance sheets.</p>';
+      $('#at-preview', root).innerHTML = ''; $('#at-sum', root).textContent = '';
       return;
     }
-
-    const filtered = getFilteredLogEntries();
-    const byPerson = new Map();
-    for (const e of logState.entries) {
-      if (!byPerson.has(e.who)) {
-        byPerson.set(e.who, {
-          who: e.who,
-          actions: 0,
-          subjects: 0,
-          enrolments: 0,
-          timetable: 0,
-          attendance: 0,
-          other: 0,
-          lastActive: e.created_at
-        });
-      }
-      const p = byPerson.get(e.who);
-      p.actions += 1;
-      if (['subjects', 'enrolments', 'timetable', 'attendance'].includes(e.kind)) p[e.kind] += 1;
-      else p.other += 1;
-      if (String(e.created_at) > String(p.lastActive)) p.lastActive = e.created_at;
+    const teachers = S.staff.filter((s) => c && s.TeacherCode).map((s) => ({ value: s.TeacherCode, label: s.TeacherCode })).sort((a, b) => natCompare(a.label, b.label));
+    const grades = api.gradeList();
+    const subs = A.grade ? offeredSubjects(A.grade) : [];
+    let pick = '';
+    if (A.src === 'mine') {
+      pick = `${isAdmin() ? `<div><label class="lbl" for="at-teacher">Teacher</label><select id="at-teacher" class="cell-input">${options(teachers, A.teacher, { blank: 'Choose teacher' })}</select></div>` : ''}
+        <div><label class="lbl" for="at-assign">My subject</label><select id="at-assign" class="cell-input">${options(mineOptions(), A.assign, { blank: mineOptions().length ? 'Choose subject and class or group' : 'No subject added yet' })}</select></div>`;
+    } else if (A.src === 'class') {
+      pick = `<div><label class="lbl" for="at-cls">Class</label><select id="at-cls" class="cell-input">${options(S.classes.map((x) => x.ClassID).sort(natCompare), A.cls, { blank: 'Choose class' })}</select></div>`;
+    } else {
+      pick = `<div><label class="lbl" for="at-grade">Grade</label><select id="at-grade" class="cell-input">${options(grades, A.grade, { blank: 'Choose grade' })}</select></div>
+        <div><label class="lbl" for="at-subject">Subject</label><select id="at-subject" class="cell-input" ${A.grade ? '' : 'disabled'}>${options(subs.map((x) => ({ value: x.SubjectID, label: `${x.SubjectID} - ${x.Name}` })), A.subject, { blank: 'Choose subject' })}</select></div>
+        <div><label class="lbl" for="at-section">Class or group</label><select id="at-section" class="cell-input" ${A.subject ? '' : 'disabled'}>${options(sectionChoices(), A.section, { blank: 'Choose class or group' })}</select></div>`;
     }
+    const secs = sections();
+    const first = secs[0];
+    const tn = first ? teacherLine(first) : (A.tname || '');
+    const sj = first ? subjectLine(first) : (A.subjectText || '');
+    const gr = first ? gradeLine(first) : (A.gradeText || '');
+    const active = document.activeElement && document.activeElement.id;
+    $('#at-controls', root).innerHTML = `
+      <div class="btn-row"><span class="lbl">Make the sheet from</span>
+        <label class="check"><input type="radio" name="at-src" value="mine" ${A.src === 'mine' ? 'checked' : ''}> My subjects</label>
+        <label class="check"><input type="radio" name="at-src" value="class" ${A.src === 'class' ? 'checked' : ''}> A class</label>
+        <label class="check"><input type="radio" name="at-src" value="subject" ${A.src === 'subject' ? 'checked' : ''}> A subject, class or group</label></div>
+      <div class="form-grid">${pick}
+        <div><label class="lbl" for="at-month">Month</label><input type="month" id="at-month" class="cell-input" value="${esc(A.month)}"></div>
+        <div><label class="lbl" for="at-sem">Heading (before : ATTENDANCE SHEET)</label><input id="at-sem" class="cell-input" value="${esc(semesterText())}"></div>
+        <div><label class="lbl" for="at-subj">Subject on the sheet</label><input id="at-subj" class="cell-input" value="${esc(sj)}" placeholder="Subject"></div>
+        <div><label class="lbl" for="at-gr">Grade on the sheet</label><input id="at-gr" class="cell-input" value="${esc(gr)}" placeholder="e.g. 10 Ibnu Nafis"></div>
+        <div><label class="lbl" for="at-tname">Teacher name (Prepared by)</label><input id="at-tname" class="cell-input" value="${esc(tn)}" placeholder="Teacher name"></div>
+        <div class="full"><span class="lbl">Date columns</span><div class="check-grid check-wrap">
+          <label class="check"><input type="radio" name="at-dm" value="blank" ${A.dateMode === 'blank' ? 'checked' : ''}> Blank, write the dates by hand (as the school sheet)</label>
+          <label class="check"><input type="radio" name="at-dm" value="dates" ${A.dateMode === 'dates' ? 'checked' : ''}> Fill in the dates of the month</label>
+          ${A.dateMode === 'blank' ? `<label class="check">Number of columns <input type="number" id="at-ncols" class="cell-input num-in" min="1" max="31" value="${Number(A.ncols) || 19}"></label>` : ''}</div></div>
+        ${A.dateMode === 'dates' ? `<div class="full"><span class="lbl">Days of the week</span><div class="check-grid check-wrap">${DOW3.map((d, i) => `<label class="check"><input type="checkbox" data-at-day="${i}" ${A.days.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}
+          <label class="check"><input type="checkbox" id="at-skip" ${A.skip ? 'checked' : ''}> Skip holidays and breaks in the Calendar tab</label>
+          <label class="check">Extra blank columns <input type="number" id="at-blanks" class="cell-input num-in" min="0" max="10" value="${Number(A.blanks) || 0}"></label></div></div>` : ''}
+        <div class="full"><div class="check-grid check-wrap">
+          <label class="check"><input type="checkbox" id="at-nice" ${A.nice ? 'checked' : ''}> Write names in capitals and small letters</label>
+          <label class="check"><input type="checkbox" id="at-showname" ${A.showName ? 'checked' : ''}> Print the teacher name on the Prepared by line</label></div></div>
+      </div>`;
+    if (active && $('#' + active, root)) { const el = $('#' + active, root); if (el.focus) el.focus(); }
+    paintPreview();
+  }
 
-    const peopleList = Array.from(byPerson.keys()).sort();
-
-    container.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Activity Log (On-Demand)</h2>
-          <div class="toolbar" style="margin:0;">
-            <select id="log-limit">
-              <option value="50" ${logState.limit === 50 ? 'selected' : ''}>Newest 50</option>
-              <option value="100" ${logState.limit === 100 ? 'selected' : ''}>Newest 100</option>
-              <option value="300" ${logState.limit === 300 ? 'selected' : ''}>Newest 300</option>
-            </select>
-            <button type="button" id="log-load-btn" class="btn btn-primary">Load</button>
-            <button type="button" id="log-csv-btn" class="btn btn-outline" ${filtered.length === 0 ? 'disabled' : ''}>Download CSV</button>
-            <button type="button" id="log-del-btn" class="btn btn-danger" ${filtered.length === 0 ? 'disabled' : ''}>Delete shown entries</button>
-          </div>
-        </div>
-        <p class="muted">Loaded only when you press Load to keep database egress low.</p>
-
-        ${!logState.loaded ? '<p class="muted">No entries loaded yet. Choose a limit and press Load.</p>' : `
-          <h3 style="margin:12px 0 8px;font-size:0.95rem;">Summary per person</h3>
-          <div class="table-wrap" style="margin-bottom:14px;">
-            <table class="data-table">
-              <thead>
-                <tr><th>Person</th><th>Actions</th><th>Subjects</th><th>Enrolments</th><th>Timetable</th><th>Attendance</th><th>Other</th><th>Last active</th></tr>
-              </thead>
-              <tbody>
-                ${Array.from(byPerson.values()).map((p) => `
-                  <tr>
-                    <td><strong>${esc(p.who)}</strong></td>
-                    <td>${p.actions}</td>
-                    <td>${p.subjects}</td>
-                    <td>${p.enrolments}</td>
-                    <td>${p.timetable}</td>
-                    <td>${p.attendance}</td>
-                    <td>${p.other}</td>
-                    <td>${esc(String(p.lastActive).replace('T', ' ').slice(0, 19))}</td>
-                  </tr>
-                `).join('') || '<tr><td colspan="8" class="muted">No activity records found.</td></tr>'}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="toolbar">
-            <select id="log-f-who">
-              <option value="">All people</option>
-              ${peopleList.map((w) => `<option value="${esc(w)}" ${logState.filterWho === w ? 'selected' : ''}>${esc(w)}</option>`).join('')}
-            </select>
-            <select id="log-f-kind">
-              <option value="">All kinds</option>
-              ${['subjects', 'enrolments', 'timetable', 'attendance', 'other'].map((k) => `<option value="${k}" ${logState.filterKind === k ? 'selected' : ''}>${k}</option>`).join('')}
-            </select>
-            <input id="log-f-text" class="input" placeholder="Filter details..." value="${esc(logState.filterText)}">
-          </div>
-
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>Time</th><th>Who</th><th>Role</th><th>Kind</th><th>Details</th></tr></thead>
-              <tbody>
-                ${filtered.map((e) => `
-                  <tr>
-                    <td>${esc(String(e.created_at).replace('T', ' ').slice(0, 19))}</td>
-                    <td>${esc(e.who)}</td>
-                    <td>${esc(e.role)}</td>
-                    <td><span class="badge badge-muted">${esc(e.kind)}</span></td>
-                    <td>${esc(e.text)}</td>
-                  </tr>
-                `).join('') || '<tr><td colspan="5" class="muted">No matching entries.</td></tr>'}
-              </tbody>
-            </table>
-          </div>
-        `}
-      </div>
-    `;
-
-    container.querySelector('#log-limit').addEventListener('change', (e) => {
-      logState.limit = Number(e.target.value) || 50;
-    });
-
-    container.querySelector('#log-load-btn').addEventListener('click', async () => {
-      logState.entries = await api.data.load('activity_log', { limit: logState.limit });
-      logState.loaded = true;
-      renderActivityLog(container);
-    });
-
-    const fWho = container.querySelector('#log-f-who');
-    if (fWho) fWho.addEventListener('change', (e) => { logState.filterWho = e.target.value; renderActivityLog(container); });
-    const fKind = container.querySelector('#log-f-kind');
-    if (fKind) fKind.addEventListener('change', (e) => { logState.filterKind = e.target.value; renderActivityLog(container); });
-    const fText = container.querySelector('#log-f-text');
-    if (fText) fText.addEventListener('input', (e) => { logState.filterText = e.target.value; });
-
-    container.querySelector('#log-csv-btn').addEventListener('click', () => {
-      const rows = [
-        ['Time', 'Who', 'Role', 'Kind', 'Details'],
-        ...filtered.map((e) => [e.created_at, e.who, e.role, e.kind, e.text])
+  async function exportXlsx() {
+    const pages = sheetPages();
+    if (!pages.length) { toast('Choose a class, group or subject with students first.', 'info'); return; }
+    let X;
+    try { X = await ensureXLSX(); } catch (e) { toast('The Excel library could not be loaded. Check the internet connection.', 'error'); return; }
+    const cols = dateColumns();
+    const wb = X.utils.book_new();
+    const used = new Set();
+    const b = brand();
+    const dc = cols.length, width = 3 + dc + 1;
+    const hasDates = cols.some((c) => c.n !== '');
+    pages.forEach((p) => {
+      const { sec, chunk, start } = p;
+      const subj = subjectLine(sec), teacher = teacherLine(sec);
+      const aoa = [
+        [b.name], [`${semesterText()} : ATTENDANCE SHEET`], [],
+        [`Subject: ${subj}`, '', '', `Grade: ${gradeLine(sec)}`, ...Array.from({ length: Math.max(0, dc - 2) }, () => ''), '', `Month: ${monthName()}`],
+        ['No.', 'Name', 'Gender', ...cols.map((c) => (hasDates && c.n !== '' ? c.n : '')), 'Total Absence']
       ];
-      api.downloadText(toCsv(rows), 'activity-log.csv', 'text/csv');
+      for (let i = 0; i < PER_PAGE; i++) {
+        const s = chunk[i];
+        aoa.push([start + i + 1, s ? nameOf(s) : '', s ? genderOf(s) : '', ...Array.from({ length: dc }, () => ''), '']);
+      }
+      aoa.push([], ['Prepared by:', '', '', '', 'Checked by:', '', '', '', '', 'Verified by:', '', '', '', '', 'Endorsed by:']);
+      aoa.push([A.showName ? teacher : '']);
+      aoa.push([`${subj ? subj + ' ' : ''}Teacher`, '', '', '', 'Coordinator', '', '', '', '', 'Academic Coordinator', '', '', '', '', 'Principal']);
+      const ws = X.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [{ wch: 5 }, { wch: 38 }, { wch: 8 }, ...Array.from({ length: dc }, () => ({ wch: 4.6 })), { wch: 14 }];
+      ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: width - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: width - 1 } }];
+      ws['!pageSetup'] = { orientation: 'landscape', paperSize: 9, fitToWidth: 1, fitToHeight: 1 };
+      ws['!sheetPr'] = { pageSetUpPr: { fitToPage: true } };
+      let name = [sec.classLabel, sec.subjectLabel, sec.groupLabel].filter(Boolean).join(' ').replace(/[\\/?*[\]:]/g, '-').slice(0, 26) || 'Attendance';
+      let k = 2; const base = name;
+      while (used.has(name.toLowerCase())) name = `${base.slice(0, 24)} ${k++}`;
+      used.add(name.toLowerCase());
+      X.utils.book_append_sheet(wb, ws, name);
     });
+    X.writeFile(wb, `attendance-${slug(summaryText())}.xlsx`);
+    logActivity('attendance.export', `Attendance Excel ${summaryText()}`);
+  }
 
-    container.querySelector('#log-del-btn').addEventListener('click', async () => {
-      const ids = filtered.map((e) => e.id).filter(Boolean);
-      if (ids.length === 0) return;
-      if (!window.confirm(`Delete ${ids.length} shown activity log entries?`)) return;
-      await api.data.deleteActivityLogEntries(ids);
-      logState.entries = logState.entries.filter((e) => !ids.includes(e.id));
-      renderActivityLog(container);
+  VIEWS.attendance = { build, refresh };
+}
+
+/* =====================================================================
+   Academic calendar
+   ===================================================================== */
+
+const CAL_TYPES = {
+  holiday: { label: 'Public holiday', color: '#ffe94d' },
+  term: { label: 'Beginning of term', color: '#f48fb1' },
+  mtp: { label: 'MTP', color: '#4dd0e1' },
+  exam: { label: 'Exam related period', color: '#90caf9' },
+  break: { label: 'Term or semester break', color: '#a5d6a7' },
+  sports: { label: 'Sports', color: '#ef5350' },
+  award: { label: 'Awards day', color: '#ffb74d' },
+  event: { label: 'Other event', color: '#ce93d8' }
+};
+const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const hex6 = (c) => { const h = String(c || '').trim(); if (!HEX.test(h)) return ''; return h.length === 4 ? '#' + [...h.slice(1)].map((x) => x + x).join('') : h.toLowerCase(); };
+const inkOn = (c) => { const h = hex6(c) || '#cccccc'; const r = parseInt(h.slice(1, 3), 16), g = parseInt(h.slice(3, 5), 16), b = parseInt(h.slice(5, 7), 16); return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? '#111111' : '#ffffff'; };
+const typeOf = (e) => (CAL_TYPES[e.Type] ? e.Type : 'event');
+const colorOf = (e) => hex6(e.Color) || CAL_TYPES[typeOf(e)].color;
+const isHolidayEv = (e) => e.Holiday === true || e.Type === 'holiday';
+const timeLabel = (e) => (e.AllDay === false && e.StartTime ? `${e.StartTime}${e.EndTime ? '-' + e.EndTime : ''}` : '');
+
+/* ---- reading CSV and ICS files ---- */
+
+function parseCsvText(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  const s = String(text).replace(/^\uFEFF/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) {
+      if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',' || ch === ';' || ch === '\t') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && s[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some((x) => x.trim() !== '')) rows.push(row); row = []; }
+    else cell += ch;
+  }
+  row.push(cell);
+  if (row.some((x) => x.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+function looseDate(v, mdy = false) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return '';
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (m) return `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+  if (m) { const a = Number(m[1]), b = Number(m[2]); const [d, mo] = mdy ? [b, a] : [a, b]; if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return `${m[3]}-${pad2(mo)}-${pad2(d)}`; }
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  const t = Date.parse(s);
+  if (!Number.isNaN(t)) { const d = new Date(t); return isoOf(d); }
+  return '';
+}
+function looseTime(v) {
+  const s = String(v == null ? '' : v).trim();
+  const m = s.match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([ap]m)?$/i);
+  if (!m) return '';
+  let h = Number(m[1]);
+  if (m[3]) { const pm = m[3].toLowerCase() === 'pm'; if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0; }
+  return h > 23 ? '' : `${pad2(h)}:${m[2]}`;
+}
+const guessType = (title, hint = '') => {
+  const t = `${hint} ${title}`.toLowerCase();
+  if (CAL_TYPES[String(hint).toLowerCase().trim()]) return String(hint).toLowerCase().trim();
+  const byLabel = Object.entries(CAL_TYPES).find(([, v]) => v.label.toLowerCase() === String(hint).toLowerCase().trim());
+  if (byLabel) return byLabel[0];
+  if (/holiday|cuti|hari raya|deepavali|christmas|merdeka|malaysia day|maulidur|awal muharram|eid|labour day|agong|nuzul/.test(t)) return 'holiday';
+  if (/exam|assessment|test week|finals?|revision/.test(t)) return 'exam';
+  if (/break|vacation|inset|planning/.test(t)) return 'break';
+  if (/sports?|carnival/.test(t)) return 'sports';
+  if (/award/.test(t)) return 'award';
+  if (/mtp|meet the parent/.test(t)) return 'mtp';
+  if (/term \d|begins|semester \d/.test(t)) return 'term';
+  return 'event';
+};
+
+function eventsFromCsv(text) {
+  const rows = parseCsvText(text);
+  if (rows.length < 2) return { events: [], note: 'The file has no rows.' };
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  const pick = (...names) => { for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
+  const iT = pick('title', 'event', 'name', 'subject', 'summary'), iS = pick('start', 'start date', 'date', 'from'), iE = pick('end', 'end date', 'to', 'until');
+  const iST = pick('start time', 'starttime', 'time'), iET = pick('end time', 'endtime'), iTy = pick('type', 'category', 'categories'), iC = pick('colour', 'color');
+  const iH = pick('holiday', 'is holiday'), iN = pick('notes', 'description', 'details'), iAD = pick('all day', 'all day event', 'allday');
+  if (iT < 0 || iS < 0) return { events: [], note: 'The first row must name at least a Title column and a Start (date) column.' };
+  const mdy = head.includes('all day event') && head.includes('subject');       // Google Calendar export uses month/day/year
+  const out = [];
+  let bad = 0;
+  rows.slice(1).forEach((r) => {
+    const title = (r[iT] || '').trim();
+    const start = looseDate(r[iS], mdy);
+    if (!title || !start) { bad++; return; }
+    let end = iE >= 0 ? looseDate(r[iE], mdy) : '';
+    if (!end || end < start) end = start;
+    const st = iST >= 0 ? looseTime(r[iST]) : '', et = iET >= 0 ? looseTime(r[iET]) : '';
+    const adCell = iAD >= 0 ? String(r[iAD] || '').trim().toLowerCase() : '';
+    const allDay = adCell ? !/^(false|no|0|n)$/.test(adCell) : !st;
+    const type = guessType(title, iTy >= 0 ? r[iTy] : '');
+    const holiday = iH >= 0 && String(r[iH] || '').trim() ? /^(true|yes|1|y)$/i.test(String(r[iH]).trim()) : type === 'holiday';
+    out.push({ Title: title, Start: start, End: end, AllDay: allDay || !st, StartTime: allDay ? '' : st, EndTime: allDay ? '' : et, Type: type, Color: iC >= 0 ? hex6(r[iC]) : '', Notes: iN >= 0 ? String(r[iN] || '').trim() : '', Holiday: holiday });
+  });
+  return { events: out, note: bad ? `${bad} row(s) without a title or readable date were skipped.` : '' };
+}
+
+function eventsFromIcs(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n');
+  const unesc = (v) => String(v || '').replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();
+  const out = [];
+  let cur = null, simplified = 0;
+  const readDt = (key, val) => {
+    const dateOnly = /VALUE=DATE(?!-)/i.test(key) || /^\d{8}$/.test(val);
+    const m = String(val).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/);
+    if (!m) return null;
+    if (dateOnly || m[4] === undefined) return { date: `${m[1]}-${m[2]}-${m[3]}`, time: '', dateOnly: true };
+    let d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+    if (m[7]) d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])));
+    return { date: isoOf(d), time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}`, dateOnly: false };
+  };
+  lines.forEach((ln) => {
+    if (/^BEGIN:VEVENT/i.test(ln)) { cur = {}; return; }
+    if (/^END:VEVENT/i.test(ln)) {
+      if (cur && cur.title && cur.s) {
+        let start = cur.s.date, end = start, allDay = cur.s.dateOnly, st = cur.s.time, et = '';
+        if (cur.e) {
+          if (cur.e.dateOnly) { end = isoOf(addDays(parseIso(cur.e.date), -1)); if (end < start) end = start; } else { end = cur.e.date; et = cur.e.time; }
+        }
+        const base = { Title: unesc(cur.title), Start: start, End: end, AllDay: allDay, StartTime: allDay ? '' : st, EndTime: allDay ? '' : et, Type: guessType(unesc(cur.title), unesc(cur.cat)), Color: '', Notes: unesc(cur.desc), Holiday: false };
+        base.Holiday = base.Type === 'holiday';
+        const rule = cur.rrule ? Object.fromEntries(cur.rrule.split(';').map((p) => p.split('='))) : null;
+        if (rule && rule.FREQ) {
+          if (rule.BYDAY || rule.BYMONTHDAY || rule.BYMONTH) simplified++;
+          const step = Math.max(1, Number(rule.INTERVAL) || 1);
+          const lenDays = Math.round((parseIso(end) - parseIso(start)) / 86400000);
+          const until = rule.UNTIL ? looseDate(rule.UNTIL.slice(0, 8)) : '';
+          const max = rule.COUNT ? Math.min(400, Number(rule.COUNT)) : 400;
+          const horizon = isoOf(addDays(parseIso(start), 366 * 3));
+          for (let n = 0; n < max; n++) {
+            const d0 = parseIso(start);
+            let d = d0;
+            if (rule.FREQ === 'DAILY') d = addDays(d0, n * step);
+            else if (rule.FREQ === 'WEEKLY') d = addDays(d0, n * step * 7);
+            else if (rule.FREQ === 'MONTHLY') d = new Date(d0.getFullYear(), d0.getMonth() + n * step, d0.getDate());
+            else if (rule.FREQ === 'YEARLY') d = new Date(d0.getFullYear() + n * step, d0.getMonth(), d0.getDate());
+            else break;
+            const k = isoOf(d);
+            if ((until && k > until) || (!rule.COUNT && !until && k > horizon)) break;
+            out.push({ ...base, Start: k, End: isoOf(addDays(d, lenDays)) });
+          }
+        } else out.push(base);
+      }
+      cur = null; return;
+    }
+    if (!cur) return;
+    const i = ln.indexOf(':');
+    if (i < 0) return;
+    const key = ln.slice(0, i), val = ln.slice(i + 1);
+    const name = key.split(';')[0].toUpperCase();
+    if (name === 'SUMMARY') cur.title = val;
+    else if (name === 'DTSTART') cur.s = readDt(key, val);
+    else if (name === 'DTEND') cur.e = readDt(key, val);
+    else if (name === 'DESCRIPTION') cur.desc = val;
+    else if (name === 'CATEGORIES') cur.cat = val.split(',')[0];
+    else if (name === 'RRULE') cur.rrule = val;
+  });
+  return { events: out, note: simplified ? `${simplified} repeating event(s) use rules this tool simplifies (it repeats them from the start date).` : '' };
+}
+
+function installCalendar(api) {
+  const { S, UI, VIEWS, $, $$, esc, options, openModal, confirmDialog, toast, bindActions, download, slug, natCompare, isAdmin, saveDoc, removeDoc, runBatch, printHtml, brand, sheetBrandHead, logActivity, requireAdmin, COL } = api;
+  const nowD = new Date();
+  const C = { view: 'month', anchor: isoOf(nowD), yearMode: 'school', hidden: new Set() };
+  const todayIso = () => isoOf(new Date());
+
+  const evs = () => S.calendar.filter((e) => e.Start && !C.hidden.has(typeOf(e))).sort((a, b) => String(a.Start).localeCompare(String(b.Start)) || String(a.StartTime || '').localeCompare(String(b.StartTime || '')) || natCompare(a.Title, b.Title));
+  const evsOn = (iso, list) => list.filter((e) => e.Start <= iso && iso <= (e.End || e.Start));
+  const evById = (id) => S.calendar.find((e) => e.EventID === id || e._id === id);
+  const monday = (iso) => { const d = parseIso(iso); return addDays(d, -dowMon(d)); };
+  const yearStart = () => {
+    const d = parseIso(C.anchor);
+    if (C.yearMode === 'calendar') return new Date(d.getFullYear(), 0, 1);
+    return new Date(d.getMonth() >= 7 ? d.getFullYear() : d.getFullYear() - 1, 7, 1);
+  };
+  const label = () => {
+    const d = parseIso(C.anchor);
+    if (C.view === 'month') return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+    if (C.view === 'week') { const a = monday(C.anchor), b = addDays(a, 6); return `${fmtDay(isoOf(a))} to ${fmtDay(isoOf(b))}`; }
+    const s = yearStart();
+    return C.yearMode === 'calendar' ? `${s.getFullYear()}` : `School year ${s.getFullYear()}/${String(s.getFullYear() + 1).slice(2)}`;
+  };
+
+  const chip = (e, print) => {
+    const bg = colorOf(e);
+    return `<button type="button" class="cal-chip" data-act="ev" data-id="${esc(e.EventID || e._id)}" style="background:${bg};color:${inkOn(bg)}" title="${esc(e.Title + (timeLabel(e) ? ' ' + timeLabel(e) : ''))}">${e.AllDay === false && e.StartTime ? `<small>${esc(e.StartTime)}</small> ` : ''}${esc(e.Title)}</button>`.replace(print ? '' : '\u0000', '');
+  };
+
+  function monthHtml(y, m, list, print) {
+    const first = new Date(y, m, 1);
+    const start = addDays(first, -dowMon(first));
+    const weeks = Math.ceil((dowMon(first) + daysInMonth(y, m)) / 7);
+    const maxChips = print ? 4 : 3;
+    let cells = '';
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = addDays(start, i), k = isoOf(d);
+      const on = evsOn(k, list);
+      const hol = on.some(isHolidayEv);
+      const shown = on.slice(0, maxChips);
+      cells += `<div class="cal-cell ${d.getMonth() !== m ? 'cal-out' : ''} ${dowMon(d) >= 5 ? 'cal-we' : ''} ${hol ? 'cal-hol' : ''} ${k === todayIso() ? 'cal-today' : ''}" data-act="day" data-date="${k}"><span class="cal-num">${d.getDate()}</span><div class="cal-evs">${shown.map((e) => chip(e, print)).join('')}${on.length > shown.length ? `<span class="cal-more">+${on.length - shown.length} more</span>` : ''}</div></div>`;
+    }
+    return `<div class="cal-month"><div class="cal-dow">${DOW3.map((d) => `<span>${d}</span>`).join('')}</div><div class="cal-grid" style="--rows:${weeks}">${cells}</div></div>`;
+  }
+
+  function weekHtml(list) {
+    const a = monday(C.anchor);
+    return `<div class="cal-week">${Array.from({ length: 7 }, (_, i) => {
+      const d = addDays(a, i), k = isoOf(d), on = evsOn(k, list);
+      return `<div class="cal-wcol ${dowMon(d) >= 5 ? 'cal-we' : ''} ${on.some(isHolidayEv) ? 'cal-hol' : ''} ${k === todayIso() ? 'cal-today' : ''}"><button type="button" class="cal-whead" data-act="day" data-date="${k}"><b>${DOW3[i]}</b> ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}</button>
+        <div class="cal-wbody">${on.map((e) => { const bg = colorOf(e); return `<button type="button" class="cal-card" data-act="ev" data-id="${esc(e.EventID || e._id)}" style="border-left-color:${bg};background:${bg}33"><b>${esc(e.Title)}</b>${timeLabel(e) ? `<span>${esc(timeLabel(e))}</span>` : '<span>All day</span>'}${e.Notes ? `<small>${esc(e.Notes.slice(0, 90))}</small>` : ''}</button>`; }).join('') || '<span class="muted small">No events</span>'}</div></div>`;
+    }).join('')}</div>`;
+  }
+
+  function yearHtml(list, print) {
+    const s = yearStart();
+    const minis = Array.from({ length: 12 }, (_, i) => {
+      const y = new Date(s.getFullYear(), s.getMonth() + i, 1).getFullYear(), m = new Date(s.getFullYear(), s.getMonth() + i, 1).getMonth();
+      const first = new Date(y, m, 1);
+      let cells = DOW1.map((d) => `<span class="cy-h">${d}</span>`).join('') + '<span></span>'.repeat(dowMon(first));
+      for (let d = 1; d <= daysInMonth(y, m); d++) {
+        const k = `${y}-${pad2(m + 1)}-${pad2(d)}`;
+        const on = evsOn(k, list);
+        const top = on.find(isHolidayEv) || on[0];
+        const bg = top ? colorOf(top) : '';
+        cells += `<button type="button" class="cy-d ${top ? 'cy-on' : ''} ${dowMon(new Date(y, m, d)) >= 5 ? 'cy-we' : ''} ${k === todayIso() ? 'cy-today' : ''}" data-act="day" data-date="${k}" ${top ? `style="background:${bg};color:${inkOn(bg)}" title="${esc(on.map((e) => e.Title).join(' / '))}"` : ''}>${d}</button>`;
+      }
+      return `<div class="cy-m"><button type="button" class="cy-title" data-act="openmonth" data-date="${y}-${pad2(m + 1)}-01">${MONTHS[m]} ${y}</button><div class="cy-grid">${cells}</div></div>`;
+    }).join('');
+    return `<div class="cal-year ${print ? 'cal-year-print' : ''}">${minis}</div>`;
+  }
+
+  function listHtml(list, from, to) {
+    const rows = list.filter((e) => (e.End || e.Start) >= from && e.Start <= to);
+    if (!rows.length) return '<p class="muted small">No events in this period.</p>';
+    return `<table class="data cal-list"><thead><tr><th>Dates</th><th>Event</th><th>Type</th><th>Time</th></tr></thead><tbody>${rows.map((e) => `<tr data-act="ev" data-id="${esc(e.EventID || e._id)}"><td class="nowrap">${esc(fmtRange(e.Start, e.End))}</td><td><span class="cal-dot" style="background:${colorOf(e)}"></span>${esc(e.Title)}${isHolidayEv(e) ? ' <span class="badge badge-warn">holiday</span>' : ''}</td><td>${esc(CAL_TYPES[typeOf(e)].label)}</td><td>${esc(timeLabel(e) || (e.AllDay === false ? '' : 'All day'))}</td></tr>`).join('')}</tbody></table>`;
+  }
+
+  const legendHtml = () => `<div class="cal-legend">${Object.entries(CAL_TYPES).map(([k, v]) => `<label class="check cal-leg"><input type="checkbox" data-cal-type="${k}" ${C.hidden.has(k) ? '' : 'checked'}><span class="cal-sw" style="background:${v.color}"></span>${esc(v.label)}</label>`).join('')}</div>`;
+  const legendPrint = () => `<div class="cal-legend cal-legend-print">${Object.entries(CAL_TYPES).map(([k, v]) => `<span class="cal-leg"><span class="cal-sw" style="background:${v.color}"></span>${esc(v.label)}</span>`).join('')}</div>`;
+
+  function body(print) {
+    const list = evs();
+    const d = parseIso(C.anchor);
+    if (C.view === 'month') return monthHtml(d.getFullYear(), d.getMonth(), list, print);
+    if (C.view === 'week') return weekHtml(list);
+    return yearHtml(list, print);
+  }
+
+  function build() {
+    const root = $('#view-calendar');
+    root.innerHTML = `<div class="panel cal-panel">
+      <div class="toolbar cal-bar"><button type="button" class="btn" data-act="prev" aria-label="Previous">&lsaquo;</button><button type="button" class="btn" data-act="today">Today</button><button type="button" class="btn" data-act="next" aria-label="Next">&rsaquo;</button>
+        <h2 class="cal-label" id="cal-label"></h2><span class="spacer"></span>
+        <div class="cal-seg" role="tablist" aria-label="Calendar view">${['week', 'month', 'year'].map((v) => `<button type="button" class="btn" data-act="view" data-v="${v}" role="tab">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div></div>
+      <div class="toolbar"><label class="check" id="cal-ym-wrap" hidden><input type="checkbox" id="cal-ym"> Show January to December instead of the school year</label><span class="spacer"></span>
+        <button type="button" class="btn btn-primary admin-only" data-act="add">+ Add event</button>
+        <button type="button" class="btn admin-only" data-act="import">Import CSV / ICS</button>
+        <button type="button" class="btn" data-act="pdf">Print / PDF</button>
+        <button type="button" class="btn" data-act="png">Image (PNG)</button>
+        <button type="button" class="btn" data-act="csv">CSV</button>
+        <button type="button" class="btn" data-act="ics">ICS</button></div>
+      ${legendHtml()}
+      <div id="cal-empty"></div>
+      <div id="cal-body"></div>
+      <div id="cal-list"></div></div>`;
+    root.addEventListener('change', (e) => {
+      if (e.target.id === 'cal-ym') { C.yearMode = e.target.checked ? 'calendar' : 'school'; refresh(); }
+      const t = e.target.closest('[data-cal-type]');
+      if (t) { if (t.checked) C.hidden.delete(t.dataset.calType); else C.hidden.add(t.dataset.calType); refresh(); }
+    });
+    bindActions(root, {
+      prev: () => step(-1), next: () => step(1), today: () => { C.anchor = todayIso(); refresh(); },
+      view: (b) => { C.view = b.dataset.v; refresh(); },
+      day: (b) => openDay(b.dataset.date),
+      openmonth: (b) => { C.anchor = b.dataset.date; C.view = 'month'; refresh(); },
+      ev: (b) => openEvent(b.dataset.id),
+      add: () => openEditor(null, C.view === 'month' || C.view === 'week' ? C.anchor : todayIso()),
+      import: () => openImport(),
+      pdf: () => printCal(),
+      png: () => exportPng(),
+      csv: () => exportCsv(),
+      ics: () => exportIcs(),
+      loaddraft: () => loadDraft()
     });
   }
 
-  return {
-    renderAttendance,
-    renderCalendar,
-    renderActivityLog
-  };
+  function step(n) {
+    const d = parseIso(C.anchor);
+    if (C.view === 'month') C.anchor = isoOf(new Date(d.getFullYear(), d.getMonth() + n, 1));
+    else if (C.view === 'week') C.anchor = isoOf(addDays(d, 7 * n));
+    else C.anchor = isoOf(new Date(d.getFullYear() + n, d.getMonth(), 1));
+    refresh();
+  }
+
+  function refresh() {
+    const root = $('#view-calendar');
+    if (!root || !$('#cal-body', root)) return;
+    $('#cal-label', root).textContent = label();
+    $$('[data-act="view"]', root).forEach((b) => { const on = b.dataset.v === C.view; b.classList.toggle('btn-primary', on); b.setAttribute('aria-selected', String(on)); });
+    $('#cal-ym-wrap', root).hidden = C.view !== 'year';
+    $('#cal-ym', root).checked = C.yearMode === 'calendar';
+    $('#cal-body', root).innerHTML = body(false);
+    const list = evs();
+    if (C.view === 'year') { const s = yearStart(); $('#cal-list', root).innerHTML = `<h3 class="tt-h3">Events in this year</h3>${listHtml(list, isoOf(s), isoOf(new Date(s.getFullYear() + 1, s.getMonth(), 0)))}`; }
+    else if (C.view === 'month') { const d = parseIso(C.anchor); $('#cal-list', root).innerHTML = `<h3 class="tt-h3">Events this month</h3>${listHtml(list, isoOf(new Date(d.getFullYear(), d.getMonth(), 1)), isoOf(new Date(d.getFullYear(), d.getMonth() + 1, 0)))}`; }
+    else $('#cal-list', root).innerHTML = '';
+    $('#cal-empty', root).innerHTML = !S.calendar.length ? `<div class="note">The calendar has no events yet. ${isAdmin() ? '<button type="button" class="btn btn-sm btn-primary" data-act="loaddraft">Load 2026/27 calendar</button> or add events and import a CSV or ICS file above.' : 'The admin can add events here.'}</div>` : '';
+  }
+
+  /* ---- reading and editing events ---- */
+
+  function openDay(iso) {
+    const list = evsOn(iso, S.calendar.filter((e) => e.Start));
+    if (!list.length) { if (isAdmin()) openEditor(null, iso); return; }
+    const m = openModal({
+      title: fmtDay(iso),
+      body: `<div class="cal-daylist">${list.map((e) => `<button type="button" class="cal-card" data-ev="${esc(e.EventID || e._id)}" style="border-left-color:${colorOf(e)};background:${colorOf(e)}33"><b>${esc(e.Title)}</b><span>${esc(fmtRange(e.Start, e.End))}${timeLabel(e) ? ' &middot; ' + esc(timeLabel(e)) : ''}</span>${e.Notes ? `<small>${esc(e.Notes)}</small>` : ''}</button>`).join('')}</div>`,
+      footer: [{ label: 'Close' }, ...(isAdmin() ? [{ label: '+ Add event on this day', kind: 'primary', onClick: () => { setTimeout(() => openEditor(null, iso), 0); } }] : [])],
+      onOpen: (a) => a.el.addEventListener('click', (ev) => { const b = ev.target.closest('[data-ev]'); if (!b) return; a.close(); openEvent(b.dataset.ev); })
+    });
+    return m;
+  }
+
+  function openEvent(id) {
+    const e = evById(id);
+    if (!e) return;
+    if (isAdmin()) { openEditor(e); return; }
+    openModal({
+      title: e.Title,
+      body: `<p><span class="cal-dot" style="background:${colorOf(e)}"></span><b>${esc(CAL_TYPES[typeOf(e)].label)}</b>${isHolidayEv(e) ? ' &middot; holiday' : ''}</p><p>${esc(fmtRange(e.Start, e.End))}${timeLabel(e) ? ' &middot; ' + esc(timeLabel(e)) : ' &middot; all day'}</p>${e.Notes ? `<p>${esc(e.Notes)}</p>` : ''}`,
+      footer: [{ label: 'Close' }]
+    });
+  }
+
+  function newId(title, start) { return `${slug(title).toLowerCase().slice(0, 40)}-${start}-${Math.random().toString(36).slice(2, 6)}`; }
+
+  function openEditor(e, startIso) {
+    requireAdmin();
+    const isNew = !e;
+    const ev = e ? { ...e } : { Title: '', Start: startIso || todayIso(), End: startIso || todayIso(), AllDay: true, StartTime: '', EndTime: '', Type: 'event', Color: '', Notes: '', Holiday: false };
+    const m = openModal({
+      title: isNew ? 'Add event' : 'Edit event',
+      body: `<div class="form-grid">
+        <div class="full"><label class="lbl" for="ce-title">Title</label><input id="ce-title" class="cell-input" value="${esc(ev.Title)}"></div>
+        <div><label class="lbl" for="ce-start">Start day</label><input type="date" id="ce-start" class="cell-input" value="${esc(ev.Start)}"></div>
+        <div><label class="lbl" for="ce-end">End day</label><input type="date" id="ce-end" class="cell-input" value="${esc(ev.End || ev.Start)}"></div>
+        <div class="full"><label class="check"><input type="checkbox" id="ce-all" ${ev.AllDay !== false ? 'checked' : ''}> All day</label></div>
+        <div><label class="lbl" for="ce-st">Start time</label><input type="time" id="ce-st" class="cell-input" value="${esc(ev.StartTime || '')}"></div>
+        <div><label class="lbl" for="ce-et">End time</label><input type="time" id="ce-et" class="cell-input" value="${esc(ev.EndTime || '')}"></div>
+        <div><label class="lbl" for="ce-type">Type</label><select id="ce-type" class="cell-input">${options(Object.entries(CAL_TYPES).map(([k, v]) => ({ value: k, label: v.label })), typeOf(ev))}</select></div>
+        <div><label class="lbl" for="ce-color">Colour</label><input type="color" id="ce-color" class="cell-input color-in" value="${esc(colorOf(ev))}"></div>
+        <div class="full"><label class="check"><input type="checkbox" id="ce-hol" ${isHolidayEv(ev) ? 'checked' : ''}> Holiday: no school (attendance lists skip this day)</label></div>
+        <div class="full"><label class="lbl" for="ce-notes">Notes</label><textarea id="ce-notes" class="cell-input" rows="3">${esc(ev.Notes || '')}</textarea></div></div>`,
+      footer: [
+        ...(isNew ? [] : [{ label: 'Delete', kind: 'danger', onClick: async () => {
+          const ok = await confirmDialog(`Delete <b>${esc(ev.Title)}</b> from the calendar?`, { danger: true, okLabel: 'Delete' });
+          if (!ok) return false;
+          await removeDoc('calendar', ev.EventID || ev._id);
+          logActivity('calendar.delete', `Deleted calendar event ${ev.Title}`);
+          toast('Event deleted.', 'success');
+        } }]),
+        { label: 'Cancel' },
+        {
+          label: 'Save event', kind: 'primary',
+          onClick: async (a) => {
+            const r = a.el;
+            const title = $('#ce-title', r).value.trim();
+            const start = $('#ce-start', r).value, end = $('#ce-end', r).value || start;
+            const all = $('#ce-all', r).checked;
+            const st = $('#ce-st', r).value, et = $('#ce-et', r).value;
+            if (!title) { toast('Enter a title.', 'error'); return false; }
+            if (!start) { toast('Choose the start day.', 'error'); return false; }
+            if (end < start) { toast('The end day is before the start day.', 'error'); return false; }
+            if (!all && end === start && st && et && et <= st) { toast('The end time must be after the start time.', 'error'); return false; }
+            const type = $('#ce-type', r).value;
+            const color = $('#ce-color', r).value;
+            const EventID = ev.EventID || ev._id || newId(title, start);
+            await saveDoc('calendar', EventID, { EventID, Title: title, Start: start, End: end, AllDay: all, StartTime: all ? '' : st, EndTime: all ? '' : et, Type: type, Color: color.toLowerCase() === CAL_TYPES[type].color ? '' : color, Notes: $('#ce-notes', r).value.trim(), Holiday: $('#ce-hol', r).checked });
+            logActivity('calendar.save', `${isNew ? 'Added' : 'Changed'} calendar event ${title} (${fmtRange(start, end)})`);
+            toast('Event saved.', 'success');
+          }
+        }
+      ],
+      onOpen: (a) => {
+        const r = a.el;
+        const sync = () => { const off = $('#ce-all', r).checked; $('#ce-st', r).disabled = off; $('#ce-et', r).disabled = off; };
+        $('#ce-all', r).addEventListener('change', sync); sync();
+        $('#ce-start', r).addEventListener('change', () => { if ($('#ce-end', r).value < $('#ce-start', r).value) $('#ce-end', r).value = $('#ce-start', r).value; });
+        $('#ce-type', r).addEventListener('change', () => { const t = $('#ce-type', r).value; $('#ce-color', r).value = CAL_TYPES[t].color; $('#ce-hol', r).checked = t === 'holiday'; });
+      }
+    });
+    return m;
+  }
+
+  async function loadDraft() {
+    requireAdmin();
+    let mod;
+    try { mod = await import('./sample-data.js'); } catch (err) { toast('sample-data.js was not found next to index.html.', 'error'); return; }
+    const list = (mod.SAMPLE && mod.SAMPLE.calendar_events) || [];
+    if (!list.length) { toast('The draft calendar is not in sample-data.js.', 'error'); return; }
+    const ok = await confirmDialog(`Load the <b>${list.length}</b> events of the draft 2026/27 school calendar? They were typed from the calendar PDF, so please check the dates. Events with the same ID are replaced.`, { okLabel: 'Load calendar' });
+    if (!ok) return;
+    await runBatch(list.map((d) => ({ type: 'set', col: COL.calendar, id: d.EventID, data: { ...d } })));
+    logActivity('calendar.load', `Loaded ${list.length} draft calendar events`);
+    toast(`${list.length} events loaded.`, 'success');
+  }
+
+  /* ---- import ---- */
+
+  function openImport() {
+    requireAdmin();
+    let found = [];
+    const m = openModal({
+      title: 'Import events from CSV or ICS', wide: true,
+      body: `<div class="form-grid"><div class="full"><label class="lbl" for="ci-file">File</label><input type="file" id="ci-file" accept=".csv,.ics,.txt,text/csv,text/calendar"></div>
+        <div class="full"><label class="check"><input type="radio" name="ci-mode" value="add" checked> Add to the existing events (same title and date replaces the old one)</label>
+          <label class="check"><input type="radio" name="ci-mode" value="replace"> Replace every existing event with this file</label></div>
+        <div class="full note" id="ci-prev">Choose a file to preview it.</div></div>`,
+      footer: [{ label: 'Cancel' }, {
+        label: 'Import', kind: 'primary',
+        onClick: async (a) => {
+          if (!found.length) { toast('Choose a file with events first.', 'error'); return false; }
+          const replace = $('input[name="ci-mode"]:checked', a.el).value === 'replace';
+          const seen = new Map();
+          const ops = [];
+          const keep = new Set();
+          found.forEach((e) => {
+            let id = `${slug(e.Title).toLowerCase().slice(0, 40)}-${e.Start}`;
+            const n = seen.get(id) || 0; seen.set(id, n + 1);
+            if (n) id += `-${n + 1}`;
+            keep.add(id);
+            ops.push({ type: 'set', col: COL.calendar, id, data: { EventID: id, ...e, Color: e.Color || '' } });
+          });
+          if (replace) S.calendar.forEach((e) => { if (!keep.has(e._id)) ops.push({ type: 'delete', col: COL.calendar, id: e._id }); });
+          await runBatch(ops);
+          logActivity('calendar.import', `Imported ${found.length} calendar event(s)${replace ? ' (replaced all)' : ''}`);
+          toast(`${found.length} event(s) imported.`, 'success');
+        }
+      }],
+      onOpen: (a) => {
+        $('#ci-file', a.el).addEventListener('change', async (ev) => {
+          const f = ev.target.files && ev.target.files[0];
+          if (!f) return;
+          const text = await f.text();
+          const res = /\.ics$/i.test(f.name) || /BEGIN:VCALENDAR/i.test(text.slice(0, 200)) ? eventsFromIcs(text) : eventsFromCsv(text);
+          found = res.events;
+          $('#ci-prev', a.el).innerHTML = found.length
+            ? `<b>${found.length}</b> event(s) found. ${esc(res.note)}<ul class="plain">${found.slice(0, 6).map((e) => `<li>${esc(fmtRange(e.Start, e.End))}: ${esc(e.Title)} <span class="muted">(${esc(CAL_TYPES[e.Type].label)})</span></li>`).join('')}${found.length > 6 ? `<li class="muted">and ${found.length - 6} more</li>` : ''}</ul>`
+            : `No events could be read. ${esc(res.note)}`;
+        });
+      }
+    });
+    return m;
+  }
+
+  /* ---- export ---- */
+
+  function exportCsv() {
+    const rows = S.calendar.slice().sort((a, b) => String(a.Start).localeCompare(String(b.Start))).map((e) => [e.Title, e.Start, e.End || e.Start, e.StartTime || '', e.EndTime || '', typeOf(e), colorOf(e), isHolidayEv(e) ? 'true' : 'false', e.Notes || '']);
+    download(`iism-calendar-${api.today()}.csv`, api.toCsv(['Title', 'Start', 'End', 'Start Time', 'End Time', 'Type', 'Colour', 'Holiday', 'Notes'], rows));
+    logActivity('calendar.export', 'Exported the calendar as CSV');
+  }
+
+  function exportIcs() {
+    const esc2 = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+    const dt = (iso, time) => iso.replace(/-/g, '') + (time ? 'T' + time.replace(':', '') + '00' : '');
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+    const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//IISM Academic Manager//Calendar//EN', 'CALSCALE:GREGORIAN'];
+    S.calendar.slice().sort((a, b) => String(a.Start).localeCompare(String(b.Start))).forEach((e) => {
+      const timed = e.AllDay === false && e.StartTime;
+      out.push('BEGIN:VEVENT', `UID:${(e.EventID || e._id)}@iism-academic-manager`, `DTSTAMP:${stamp}`, `SUMMARY:${esc2(e.Title)}`);
+      if (timed) { out.push(`DTSTART:${dt(e.Start, e.StartTime)}`, `DTEND:${dt(e.End || e.Start, e.EndTime || e.StartTime)}`); }
+      else { out.push(`DTSTART;VALUE=DATE:${dt(e.Start)}`, `DTEND;VALUE=DATE:${dt(isoOf(addDays(parseIso(e.End || e.Start), 1)))}`); }
+      if (e.Notes) out.push(`DESCRIPTION:${esc2(e.Notes)}`);
+      out.push(`CATEGORIES:${esc2(CAL_TYPES[typeOf(e)].label)}`, 'END:VEVENT');
+    });
+    out.push('END:VCALENDAR');
+    download(`iism-calendar-${api.today()}.ics`, out.join('\r\n'), 'text/calendar;charset=utf-8');
+    logActivity('calendar.export', 'Exported the calendar as ICS');
+  }
+
+  function printCal() {
+    const head = sheetBrandHead(`<div class="att-title">ACADEMIC CALENDAR</div><div class="att-month">${esc(label())}</div>`);
+    let html;
+    if (C.view === 'year') {
+      const s = yearStart();
+      html = `<section class="sheet cal-sheet">${head}${body(true)}${legendPrint()}</section><section class="sheet cal-sheet">${head}<h3 class="cal-print-h">Events, ${esc(label())}</h3><div class="cal-list-cols">${listHtml(evs(), isoOf(s), isoOf(new Date(s.getFullYear() + 1, s.getMonth(), 0)))}</div></section>`;
+    } else html = `<section class="sheet cal-sheet">${head}${body(true)}${legendPrint()}</section>`;
+    logActivity('calendar.print', `Printed the calendar (${C.view}, ${label()})`);
+    printHtml(html, { orientation: 'landscape' });
+  }
+
+  async function exportPng() {
+    const W = 2400, H = 1697;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    g.textBaseline = 'alphabetic';
+    const fit = (t, w) => { let s = String(t); if (g.measureText(s).width <= w) return s; while (s.length > 1 && g.measureText(s + '...').width > w) s = s.slice(0, -1); return s + '...'; };
+    const b = brand();
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = b.logo; });
+      const k = Math.min(150 / img.width, 150 / img.height);
+      g.drawImage(img, 40, 30, img.width * k, img.height * k);
+    } catch (err) { /* logo is optional in the picture */ }
+    g.fillStyle = '#000'; g.textAlign = 'center';
+    g.font = '700 46px Arial'; g.fillText(b.name.replace(/\s*\(.*$/, ''), W / 2, 80);
+    g.font = '400 34px Arial'; g.fillText((b.name.match(/\(.*\)/) || [''])[0], W / 2, 124);
+    g.font = '700 40px Arial'; g.fillText(`Academic Calendar - ${label()}`, W / 2, 180);
+    g.textAlign = 'left';
+    const list = evs();
+    const top = 215, bottom = H - 90, left = 40, right = W - 40;
+    const chipTxt = (e) => (e.AllDay === false && e.StartTime ? e.StartTime + ' ' : '') + e.Title;
+    if (C.view === 'month') {
+      const d = parseIso(C.anchor), y = d.getFullYear(), m = d.getMonth();
+      const first = new Date(y, m, 1), start = addDays(first, -dowMon(first));
+      const weeks = Math.ceil((dowMon(first) + daysInMonth(y, m)) / 7);
+      const cw = (right - left) / 7, hh = 44, ch = (bottom - top - hh) / weeks;
+      g.font = '700 26px Arial';
+      DOW3.forEach((n, i) => { g.fillStyle = '#0f5f5a'; g.fillRect(left + i * cw, top, cw, hh); g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(n, left + i * cw + cw / 2, top + 31); });
+      g.textAlign = 'left';
+      for (let i = 0; i < weeks * 7; i++) {
+        const dd = addDays(start, i), k = isoOf(dd), x = left + (i % 7) * cw, yy = top + hh + Math.floor(i / 7) * ch;
+        const on = evsOn(k, list);
+        g.fillStyle = on.some(isHolidayEv) ? '#fff7b3' : dowMon(dd) >= 5 ? '#f3f5f5' : '#fff';
+        g.fillRect(x, yy, cw, ch);
+        g.strokeStyle = '#666'; g.lineWidth = 1.5; g.strokeRect(x, yy, cw, ch);
+        g.fillStyle = dd.getMonth() === m ? '#000' : '#999'; g.font = '700 26px Arial'; g.fillText(String(dd.getDate()), x + 8, yy + 30);
+        const slots = Math.max(1, Math.floor((ch - 40) / 30));
+        on.slice(0, slots).forEach((e, j) => {
+          const bg = colorOf(e);
+          g.fillStyle = bg; g.fillRect(x + 6, yy + 40 + j * 30, cw - 12, 27);
+          g.fillStyle = inkOn(bg); g.font = '400 20px Arial'; g.fillText(fit(chipTxt(e), cw - 24), x + 12, yy + 61 + j * 30);
+        });
+        if (on.length > slots) { g.fillStyle = '#444'; g.font = '400 18px Arial'; g.fillText(`+${on.length - slots} more`, x + cw - 100, yy + 28); }
+      }
+    } else if (C.view === 'week') {
+      const a = monday(C.anchor), cw = (right - left) / 7;
+      for (let i = 0; i < 7; i++) {
+        const dd = addDays(a, i), k = isoOf(dd), x = left + i * cw, on = evsOn(k, list);
+        g.fillStyle = '#0f5f5a'; g.fillRect(x, top, cw, 50);
+        g.fillStyle = '#fff'; g.font = '700 26px Arial'; g.textAlign = 'center'; g.fillText(`${DOW3[i]} ${dd.getDate()} ${MONTHS[dd.getMonth()].slice(0, 3)}`, x + cw / 2, top + 34); g.textAlign = 'left';
+        g.fillStyle = on.some(isHolidayEv) ? '#fff7b3' : i >= 5 ? '#f3f5f5' : '#fff';
+        g.fillRect(x, top + 50, cw, bottom - top - 50); g.strokeStyle = '#666'; g.strokeRect(x, top, cw, bottom - top);
+        let yy = top + 62;
+        on.forEach((e) => {
+          if (yy > bottom - 80) return;
+          const bg = colorOf(e);
+          g.fillStyle = bg; g.fillRect(x + 8, yy, cw - 16, 76);
+          g.fillStyle = inkOn(bg); g.font = '700 22px Arial'; g.fillText(fit(e.Title, cw - 36), x + 16, yy + 30);
+          g.font = '400 19px Arial'; g.fillText(fit(timeLabel(e) || 'All day', cw - 36), x + 16, yy + 58);
+          yy += 86;
+        });
+      }
+    } else {
+      const s = yearStart(), cols = 4, rows = 3, gw = (right - left) / cols, gh = (bottom - top) / rows;
+      for (let i = 0; i < 12; i++) {
+        const mm = new Date(s.getFullYear(), s.getMonth() + i, 1), y = mm.getFullYear(), m = mm.getMonth();
+        const x = left + (i % cols) * gw + 14, yy = top + Math.floor(i / cols) * gh, w = gw - 28;
+        g.fillStyle = '#0f5f5a'; g.fillRect(x, yy, w, 36);
+        g.fillStyle = '#fff'; g.font = '700 24px Arial'; g.textAlign = 'center'; g.fillText(`${MONTHS[m]} ${y}`, x + w / 2, yy + 26);
+        const cw = w / 7, rh = (gh - 60) / 7;
+        g.fillStyle = '#333'; g.font = '700 18px Arial';
+        DOW1.forEach((n, j) => g.fillText(n, x + j * cw + cw / 2, yy + 56));
+        const f0 = dowMon(new Date(y, m, 1));
+        for (let d = 1; d <= daysInMonth(y, m); d++) {
+          const idx = f0 + d - 1, cx = x + (idx % 7) * cw, cy = yy + 64 + (Math.floor(idx / 7)) * rh;
+          const k = `${y}-${pad2(m + 1)}-${pad2(d)}`, on = evsOn(k, list), top2 = on.find(isHolidayEv) || on[0];
+          if (top2) { g.fillStyle = colorOf(top2); g.fillRect(cx + 2, cy, cw - 4, rh - 3); g.fillStyle = inkOn(colorOf(top2)); } else g.fillStyle = idx % 7 >= 5 ? '#999' : '#000';
+          g.font = '400 20px Arial'; g.fillText(String(d), cx + cw / 2, cy + rh / 2 + 6);
+        }
+        g.textAlign = 'left';
+      }
+    }
+    g.textAlign = 'left';
+    let lx = 40;
+    g.font = '400 22px Arial';
+    Object.values(CAL_TYPES).forEach((t) => {
+      g.fillStyle = t.color; g.fillRect(lx, H - 62, 30, 30); g.strokeStyle = '#666'; g.lineWidth = 1; g.strokeRect(lx, H - 62, 30, 30);
+      g.fillStyle = '#000'; g.fillText(t.label, lx + 40, H - 39);
+      lx += 40 + g.measureText(t.label).width + 40;
+    });
+    cv.toBlob((blob) => {
+      if (!blob) { toast('The picture could not be made.', 'error'); return; }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `iism-calendar-${C.view}-${C.anchor}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      logActivity('calendar.export', `Saved the calendar (${C.view}) as an image`);
+    }, 'image/png');
+  }
+
+  VIEWS.calendar = { build, refresh };
+  void UI;
+}
+
+/* =====================================================================
+   Activity log (admin): what each teacher and the admin did
+   ===================================================================== */
+
+function installActivity(api) {
+  const { S, VIEWS, COL, store, $, $$, esc, options, toast, bindActions, download, natCompare, uniq, isAdmin, confirmDialog, runBatch, fullName, logActivity } = api;
+  const L = { rows: [], loaded: false, loading: false, n: 100, actor: '', kind: '', q: '', err: '' };
+  const KINDS = [['', 'Everything'], ['assignment', 'Subjects added or removed'], ['enrol', 'Students enrolled'], ['timetable', 'Timetable'], ['attendance', 'Attendance'], ['calendar', 'Calendar'], ['admin', 'Admin changes']];
+  const when = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso) : `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+
+  async function load() {
+    if (!isAdmin() || L.loading) return;
+    L.loading = true; L.err = '';
+    paint();
+    try { L.rows = await store.recent(COL.activity, 'At', L.n); L.loaded = true; } catch (e) { L.err = e && e.code === 'permission-denied' ? 'Not allowed. Sign in as admin.' : 'Could not load: ' + (e && e.message ? e.message : e); }
+    L.loading = false;
+    paint();
+  }
+
+  function filtered() {
+    return L.rows.filter((r) => (!L.actor || r.Actor === L.actor) && (!L.kind || String(r.Action).startsWith(L.kind)) && (!L.q || `${r.Summary} ${r.Actor} ${r.Action}`.toLowerCase().includes(L.q.toLowerCase())));
+  }
+
+  function build() {
+    const root = $('#view-activity');
+    root.innerHTML = `<div class="panel"><h2>Activity log</h2>
+      <div class="toolbar"><label class="lbl-inline" for="ac-n">Newest</label><select id="ac-n" class="cell-input">${options([50, 100, 300].map((n) => ({ value: n, label: `${n} entries` })), L.n)}</select>
+        <button type="button" class="btn btn-primary" data-act="load">Load / refresh</button><span class="spacer"></span>
+        <button type="button" class="btn" data-act="csv">Download CSV</button><button type="button" class="btn btn-danger-ghost" data-act="clear">Delete shown entries</button></div>
+      <div id="ac-body"></div></div>`;
+    root.addEventListener('change', (e) => {
+      if (e.target.id === 'ac-n') L.n = Number(e.target.value);
+      else if (e.target.id === 'ac-actor') { L.actor = e.target.value; paint(); }
+      else if (e.target.id === 'ac-kind') { L.kind = e.target.value; paint(); }
+    });
+    root.addEventListener('input', (e) => { if (e.target.id === 'ac-q') { L.q = e.target.value; paintList(); } });
+    bindActions(root, {
+      load: () => load(),
+      csv: () => { download(`iism-activity-${api.today()}.csv`, api.toCsv(['Time', 'Who', 'Action', 'Summary'], filtered().map((r) => [r.At, r.Actor, r.Action, r.Summary]))); },
+      clear: async () => {
+        const rows = filtered();
+        if (!rows.length) { toast('Nothing to delete.', 'info'); return; }
+        const ok = await confirmDialog(`Delete the <b>${rows.length}</b> log entries currently shown? This cannot be undone.`, { danger: true, okLabel: 'Delete entries' });
+        if (!ok) return;
+        await runBatch(rows.map((r) => ({ type: 'delete', col: COL.activity, id: r._id })));
+        L.rows = L.rows.filter((r) => !rows.includes(r));
+        paint();
+        toast('Entries deleted.', 'success');
+      }
+    });
+  }
+
+  function paintList() {
+    const box = $('#ac-list');
+    if (!box) return;
+    const rows = filtered();
+    box.innerHTML = `<table class="data"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>What</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="nowrap">${esc(when(r.At))}</td><td><b>${esc(r.Actor)}</b>${r.Role === 'teacher' ? ` <small class="muted">${esc(fullName(r.Actor))}</small>` : ''}</td><td><span class="chip">${esc(r.Action)}</span></td><td>${esc(r.Summary)}${r.TeacherCode && r.TeacherCode !== r.Actor ? ` <small class="muted">for ${esc(r.TeacherCode)}</small>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No entries match.</td></tr>'}</tbody></table>`;
+  }
+
+  function paint() {
+    const body = $('#ac-body');
+    if (!body) return;
+    if (L.err) { body.innerHTML = `<p class="text-bad">${esc(L.err)}</p>`; return; }
+    if (L.loading) { body.innerHTML = '<p class="muted">Loading...</p>'; return; }
+    if (!L.loaded) { body.innerHTML = '<p class="empty">Press Load to read the newest log entries.</p>'; return; }
+    const actors = uniq(L.rows.map((r) => r.Actor)).sort(natCompare);
+    const sum = actors.map((a) => {
+      const mine = L.rows.filter((r) => r.Actor === a);
+      const by = (k) => mine.filter((r) => String(r.Action).startsWith(k)).length;
+      return { a, n: mine.length, last: mine[0] ? mine[0].At : '', asg: by('assignment'), enrol: by('enrol'), tt: by('timetable'), att: by('attendance'), other: mine.length - by('assignment') - by('enrol') - by('timetable') - by('attendance') };
+    }).sort((x, y) => y.n - x.n);
+    body.innerHTML = `<h3 class="tt-h3">Summary by person <span class="muted small">(${L.rows.length} newest entries, ${when(L.rows.length ? L.rows[L.rows.length - 1].At : '')} onward)</span></h3>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Who</th><th class="num">Actions</th><th class="num">Subjects</th><th class="num">Enrolments</th><th class="num">Timetable</th><th class="num">Attendance</th><th class="num">Other</th><th>Last active</th></tr></thead><tbody>${sum.map((r) => `<tr><td><b>${esc(r.a)}</b> <small class="muted">${r.a === 'Admin' ? '' : esc(fullName(r.a))}</small></td><td class="num">${r.n}</td><td class="num">${r.asg}</td><td class="num">${r.enrol}</td><td class="num">${r.tt}</td><td class="num">${r.att}</td><td class="num">${r.other}</td><td class="nowrap">${esc(when(r.last))}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No activity recorded yet.</td></tr>'}</tbody></table></div>
+      <h3 class="tt-h3">Details</h3>
+      <div class="toolbar"><select id="ac-actor" class="cell-input" aria-label="Person">${options(actors, L.actor, { blank: 'Everyone' })}</select>
+        <select id="ac-kind" class="cell-input" aria-label="Kind">${options(KINDS.map(([v, l]) => ({ value: v, label: l })), L.kind)}</select>
+        <input type="search" id="ac-q" class="cell-input grow" placeholder="Search the log" value="${esc(L.q)}"></div>
+      <div class="table-wrap" id="ac-list"></div>`;
+    paintList();
+  }
+
+  VIEWS.activity = { build, refresh: () => { if (isAdmin() && !L.loaded && !L.loading && !L.err) paint(); else if (!isAdmin()) { L.rows = []; L.loaded = false; } } };
+  void S; void $$; void logActivity;
 }

@@ -1,97 +1,68 @@
-const CACHE_VERSION = 'iism-manager-v1';
+/* IISM Academic Manager - service worker.
+   Makes the app installable and lets the app shell open offline.
+   - Same-origin files: network first (so a new upload shows up straight away), cache as the fallback.
+   - The Supabase library from cdn.jsdelivr.net: cache first (the URL is pinned to one version).
+   - Database and sign-in traffic is never touched here; data-layer.js keeps its own offline copy.
+   Bump CACHE_VERSION if you ever need to force every device to drop its old copy. */
 
-const APP_SHELL_FILES = [
-  './',
-  './index.html',
-  './style.css',
-  './theme.js',
-  './supabase-config.js',
-  './data-layer.js',
-  './rules-engine.js',
-  './importer.js',
-  './sample-data.js',
-  './features.js',
-  './app.js',
-  './manifest.webmanifest',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png',
-  './icons/favicon-32.png',
-  './icons/favicon-64.png'
+const CACHE_VERSION = 'iism-sb-1';
+const SHELL = [
+  './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './sample-data.js',
+  './supabase-config.js', './data-layer.js', './manifest.webmanifest',
+  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'
 ];
 
-const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
-
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_VERSION).then(async (cache) => {
-      await cache.addAll(APP_SHELL_FILES);
-      try {
-        await cache.add(SUPABASE_CDN_URL);
-      } catch (err) {
-        // CDN fetch may fail if offline during install
-      }
-    })
-  );
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_VERSION);
+    await Promise.all(SHELL.map((url) => cache.add(url).catch(() => null)));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
+
+function timeout(ms) { return new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms)); }
+
+async function networkFirst(request) {
+  const cache = await caches.open(CACHE_VERSION);
+  try {
+    const res = await Promise.race([fetch(request), timeout(6000)]);
+    if (res && res.ok) cache.put(request, res.clone());
+    return res;
+  } catch (e) {
+    const hit = await cache.match(request, { ignoreSearch: true });
+    if (hit) return hit;
+    if (request.mode === 'navigate') {
+      const shell = await cache.match('./index.html');
+      if (shell) return shell;
+    }
+    throw e;
+  }
+}
+
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE_VERSION);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const res = await fetch(request);
+  if (res && (res.ok || res.type === 'opaque')) cache.put(request, res.clone());
+  return res;
+}
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-
   const url = new URL(req.url);
-
-  // Never cache Supabase API, Auth, or Realtime requests
-  if (
-    url.hostname.endsWith('.supabase.co') ||
-    url.hostname.endsWith('.supabase.in') ||
-    url.pathname.includes('/rest/v1/') ||
-    url.pathname.includes('/auth/v1/') ||
-    url.pathname.includes('/realtime/v1/')
-  ) {
-    return;
-  }
-
-  // Cache-first for the pinned Supabase client library file
-  if (req.url === SUPABASE_CDN_URL || url.hostname === 'cdn.jsdelivr.net') {
-    event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((resp) => {
-          if (resp && resp.ok) {
-            const copy = resp.clone();
-            caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
-          }
-          return resp;
-        });
-      })
-    );
-    return;
-  }
-
-  // Network-first with cache fallback for same-origin app shell files
   if (url.origin === self.location.origin) {
-    event.respondWith(
-      fetch(req)
-        .then((resp) => {
-          if (resp && resp.ok) {
-            const copy = resp.clone();
-            caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
-          }
-          return resp;
-        })
-        .catch(() => caches.match(req))
-    );
+    event.respondWith(networkFirst(req));
+  } else if (url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('/@supabase/')) {
+    event.respondWith(cacheFirst(req));
   }
 });
