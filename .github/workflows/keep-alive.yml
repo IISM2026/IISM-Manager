@@ -19,6 +19,6 @@ jobs:
             echo "Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in repository secrets."
             exit 1
           fi
-          curl -fsS "${SUPABASE_URL%/}/rest/v1/settings?select=key&limit=1" \
+          curl -fsS "${SUPABASE_URL%/}/rest/v1/settings?select=id&limit=1" \
             -H "apikey: $SUPABASE_PUBLISHABLE_KEY"
           echo "Supabase ping succeeded."
