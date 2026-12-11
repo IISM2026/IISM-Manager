@@ -223,7 +223,7 @@ export function subjectsOfferedToGrade(grade) {
 /* ---------- Exam papers (different for every grade) ---------- */
 
 /** Subjects that have no exam paper at all. */
-export const NO_PAPER_SUBJECTS = ['Quran', "Iqra'", 'Tahfiz'];
+export const NO_PAPER_SUBJECTS = ['Quran', "Iqra'", 'Tahfiz', 'Physical Education', 'PE'];
 export const hasNoPaper = (sub) => !!sub && NO_PAPER_SUBJECTS.some((n) => loose(n) === loose(sub.Name));
 
 /**
