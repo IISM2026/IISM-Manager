@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>IISM Marks</title>
+  <meta name="theme-color" content="#0b3d3a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="marks.css">
+  <script src="theme.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">IISM</span>
+      <div><h1>Marks</h1></div>
+    </div>
+    <div class="topbar-right">
+      <a class="btn" href="index.html">Academic Manager</a>
+      <span class="user-chip" id="user-chip" hidden></span>
+      <button class="btn" id="btn-refresh" type="button">Refresh</button>
+      <button class="btn" id="btn-theme" type="button">Colour</button>
+      <button class="btn btn-primary" id="btn-teacher" type="button">Teacher sign in</button>
+      <button class="btn btn-sm" id="btn-signin" type="button">Admin</button>
+      <button class="btn" id="btn-signout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <div class="banner banner-warn" id="banner" hidden></div>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Sections"></nav>
+  <main id="main" class="main" tabindex="-1"></main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <div id="print-root" aria-hidden="true"></div>
+
+  <noscript><p class="banner banner-warn">This page needs JavaScript.</p></noscript>
+  <script type="module" src="marks.js"></script>
+</body>
+</html>

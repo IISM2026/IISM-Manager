@@ -752,3 +752,4 @@ table.cal-list tr[data-act] { cursor: pointer; }
 .tab-row { align-items: center; }
 .tab-move { display: inline-flex; gap: 4px; }
 .tab-fixed { padding: 2px 0; }
+a.btn { text-decoration: none; }
