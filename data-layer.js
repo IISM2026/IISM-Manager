@@ -60,8 +60,6 @@ const PUBLIC_COLUMNS = {
 
 const ADMIN_COLUMNS = {
   ...PUBLIC_COLUMNS,
-  staff: 'teacher_code,name,teacher_id,role,updated_at',
-  students: 'student_id,name,gender,class,grade,stream,intensive_english,birth_date,enrolled_subjects,subject_override_notes,sport_house,club,nationality,props,updated_at',
   activity_log: 'id,who,role,kind,text,created_at'
 };
 
@@ -195,7 +193,6 @@ export function toDbRow(table, obj) {
       return {
         teacher_code: String(obj.TeacherCode || '').trim(),
         name: String(obj.Name || '').trim(),
-        teacher_id: String(obj.TeacherID || '').trim(),
         role: String(obj.Role || 'TEACHER').trim()
       };
     case 'classes':
@@ -227,7 +224,6 @@ export function toDbRow(table, obj) {
         grade: Number(obj.Grade || gradeFromClass(obj.Class)),
         stream: normalizeStream(obj.Stream, obj.Grade || gradeFromClass(obj.Class)),
         intensive_english: Boolean(obj.IntensiveEnglish),
-        birth_date: String(obj.BirthDate || '').trim(),
         enrolled_subjects: obj.EnrolledSubjects || {},
         subject_override_notes: String(obj.SubjectOverrideNotes || '').trim(),
         sport_house: String(obj.SportHouse || '').trim(),
@@ -397,12 +393,20 @@ function makeInitialDemoMemory() {
   };
 }
 
+
+// Private columns (TeacherID passcode, BirthDate) live in admin-only tables.
+const PRIVATE_TABLES = {
+  staff: { table: 'staff_private', pk: 'teacher_code', field: 'teacher_id', objPk: 'TeacherCode', objField: 'TeacherID' },
+  students: { table: 'student_private', pk: 'student_id', field: 'birth_date', objPk: 'StudentID', objField: 'BirthDate' }
+};
+
 export function createDataLayer({ onToast } = {}) {
   const demoMode = !isSupabaseConfigured();
   let memory = demoMode ? makeInitialDemoMemory() : {};
   let isAdminSession = false;
   let adminEmail = '';
   const activeChannels = new Map();
+  const privateCache = { staff: new Map(), students: new Map() };
 
   function notifyError(err) {
     const text = formatFriendlyError(err);
@@ -487,6 +491,25 @@ export function createDataLayer({ onToast } = {}) {
     return await readIdbSnapshot(table);
   }
 
+  async function mergePrivate(table, items) {
+    const cfg = PRIVATE_TABLES[table];
+    const cache = privateCache[table];
+    cache.clear();
+    let from = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from(cfg.table)
+        .select(`${cfg.pk},${cfg.field}`)
+        .order(cfg.pk, { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error) throw error;
+      for (const r of data || []) cache.set(r[cfg.pk], r[cfg.field] || '');
+      if (!data || data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    for (const it of items) it[cfg.objField] = cache.get(it[cfg.objPk]) || '';
+  }
+
   async function load(table, opts = {}) {
     if (demoMode) {
       let rows = deepClone(memory[table] || []);
@@ -526,8 +549,10 @@ export function createDataLayer({ onToast } = {}) {
         if (batch.length < PAGE_SIZE) break;
         from += PAGE_SIZE;
       }
-      if (table !== 'activity_log') {
-        writeIdbSnapshot(table, all);
+      // Offline snapshot keeps public fields only (no passcodes or birth dates on the device).
+      writeIdbSnapshot(table, all.map((r) => ({ ...r, TeacherID: undefined, BirthDate: undefined })));
+      if (isAdminSession && PRIVATE_TABLES[table]) {
+        await mergePrivate(table, all);
       }
       return all;
     } catch (err) {
@@ -555,6 +580,8 @@ export function createDataLayer({ onToast } = {}) {
           callback({ type: 'DELETE', key: oldMapped ? oldMapped[pkField] : payload.old?.[DB_PK_BY_TABLE[table]] });
         } else {
           const row = fromDbRow(table, payload.new);
+          const cfg = PRIVATE_TABLES[table];
+          if (cfg && isAdminSession) row[cfg.objField] = privateCache[table].get(row[cfg.objPk]) || '';
           callback({ type: payload.eventType, row });
         }
       })
@@ -615,6 +642,23 @@ export function createDataLayer({ onToast } = {}) {
       }
       for (const r of data || []) out.push(fromDbRow(table, r));
       if (onProgress) onProgress(Math.min(i + chunk.length, dbRows.length), dbRows.length);
+    }
+    const cfg = PRIVATE_TABLES[table];
+    if (cfg) {
+      const privRows = list
+        .filter((r) => String(r[cfg.objField] || '').trim() !== '')
+        .map((r) => ({ [cfg.pk]: String(r[cfg.objPk]).trim(), [cfg.field]: String(r[cfg.objField]).trim() }));
+      for (let i = 0; i < privRows.length; i += CHUNK_SIZE) {
+        const { error } = await supabase
+          .from(cfg.table)
+          .upsert(privRows.slice(i, i + CHUNK_SIZE), { onConflict: cfg.pk });
+        if (error) {
+          notifyError(error);
+          throw error;
+        }
+      }
+      for (const r of privRows) privateCache[table].set(r[cfg.pk], r[cfg.field]);
+      for (const o of out) o[cfg.objField] = privateCache[table].get(o[cfg.objPk]) || '';
     }
     return out;
   }

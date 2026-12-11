@@ -19,25 +19,24 @@ When `supabase-config.js` still contains the placeholder `SUPABASE_URL` or `SUPA
 
 ## 2. Create the Supabase Project
 
-1. Sign in to Supabase and create a new project.
-2. Open **Project Settings -> API** and note:
+1. Sign in at supabase.com and create a new project (choose a region near Malaysia, for example Singapore, and save the database password).
+2. Open the **Connect** dialog (or **Settings -> API Keys**) and note:
    - **Project URL** (`https://xxxxx.supabase.co`)
-   - **Publishable (anon) key**
+   - **Publishable key** (starts with `sb_publishable_`). Do not use the secret key in this app.
 
 ---
 
 ## 3. Run `schema.sql`
 
 1. Open the **SQL Editor** in your Supabase dashboard.
-2. Open `schema.sql` from this repository.
-3. At the bottom of `schema.sql`, replace `your-admin-email@gmail.com` with your real admin Gmail address.
-4. Paste the entire `schema.sql` script into the SQL Editor and run it once.
+2. Open `schema.sql` from this folder and replace `your-admin-email@gmail.com` (last lines) with your real admin Gmail address.
+3. Paste the entire script into the SQL Editor and press **Run**. It is safe to run again.
 
 ---
 
-## 4. Turn On Realtime for the Listed Tables
+## 4. Realtime Tables
 
-`schema.sql` adds the daily working tables to the `supabase_realtime` publication. In the Supabase dashboard under **Database -> Publications -> supabase_realtime** (or **Database -> Tables**), verify Realtime is enabled for:
+`schema.sql` adds the daily working tables to the `supabase_realtime` publication. To check, open **Database -> Publications -> supabase_realtime** and confirm these tables are listed:
 
 - `students`
 - `teaching_assignments`
@@ -51,22 +50,22 @@ Other tables (`staff`, `classes`, `subjects`, `venues`, `calendar_events`, `sett
 ## 5. Set Up Google Sign-In for Admin
 
 ### A. Google Cloud OAuth Client
-1. Open Google Cloud Console and select or create a project.
-2. Go to **APIs & Services -> OAuth consent screen**, configure your app details, and publish or add your admin Gmail as a test user.
-3. Go to **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID**.
-4. Choose **Web application**.
-5. Under **Authorized redirect URIs**, add your Supabase callback URL:
-   `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`
-6. Copy the **Client ID** and **Client Secret**.
+1. Open the Google Cloud Console, then **Google Auth Platform** (create a project first if needed).
+2. Complete **Branding** and **Audience**. Choose External, and add your admin Gmail as a test user while the app is in Testing.
+3. Under **Data Access**, make sure the scopes `openid`, `.../auth/userinfo.email` and `.../auth/userinfo.profile` are present.
+4. Under **Clients**, choose **Create client**, then **Web application**.
+5. **Authorized JavaScript origins**: add `https://YOUR-USERNAME.github.io` (origin only, no path).
+6. **Authorized redirect URIs**: add your Supabase callback URL: `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`
+7. Create it and copy the **Client ID** and **Client Secret**.
 
 ### B. Supabase Auth Provider and Redirect URLs
-1. In Supabase, go to **Authentication -> Providers -> Google**, enable it, and paste the **Client ID** and **Client Secret**.
+1. In Supabase, go to **Authentication -> Sign In / Providers -> Google**, enable it, and paste the **Client ID** and **Client Secret**.
 2. Go to **Authentication -> URL Configuration**:
    - **Site URL**: `https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/`
-   - **Redirect URLs**: add both:
+   - **Redirect URLs**: add both of these:
      - `https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/`
      - `https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/index.html`
-     - `http://localhost:*` (optional, for local testing)
+   - Optional for local testing: `http://localhost:8000/**`
 
 ---
 
@@ -75,8 +74,8 @@ Other tables (`staff`, `classes`, `subjects`, `venues`, `calendar_events`, `sett
 Open `supabase-config.js` and fill in only these three values:
 
 - `SUPABASE_URL`: your Supabase Project URL
-- `SUPABASE_PUBLISHABLE_KEY`: your Supabase publishable (anon) key
-- `ADMIN_EMAIL`: your admin Gmail address (must also exist in the `admins` table)
+- `SUPABASE_PUBLISHABLE_KEY`: your publishable key (`sb_publishable_...`)
+- `ADMIN_EMAIL`: your admin Gmail address (must also be the email you put in `schema.sql`)
 
 Never overwrite `supabase-config.js` with placeholders once you have filled it in.
 
@@ -84,10 +83,9 @@ Never overwrite `supabase-config.js` with placeholders once you have filled it i
 
 ## 7. Deploy to GitHub Pages
 
-1. Push this folder to a GitHub repository.
-2. Open **Settings -> Pages** in the repository.
-3. Set **Source** to **Deploy from a branch** (`main`, `/ (root)`).
-4. In **Settings -> Secrets and variables -> Actions**, add two repository secrets so the twice-weekly keep-alive workflow can run:
+1. Push this folder to a GitHub repository (include the `icons` and `.github` folders).
+2. Open **Settings -> Pages** in the repository, set **Source** to **Deploy from a branch** (`main`, `/ (root)`).
+3. In **Settings -> Secrets and variables -> Actions**, add two repository secrets so the twice-weekly keep-alive workflow can run:
    - `SUPABASE_URL`
    - `SUPABASE_PUBLISHABLE_KEY`
 
@@ -103,14 +101,16 @@ Never overwrite `supabase-config.js` with placeholders once you have filled it i
 
 ## 9. Database Schema Overview
 
-- `staff`: `teacher_code` (PK), `name`, `teacher_id` (private), `role`
+- `staff`: `teacher_code` (PK), `name`, `role`
+- `staff_private`: `teacher_code` (PK), `teacher_id` (the teacher passcode; admin only)
 - `classes`: `class_id` (PK), `class_name`, `grade`, `section`, `stream`, `homeroom_teacher_code`, `capacity`
 - `subjects`: `subject_id` (PK), `name`, `groups`, `exam_papers`, `offered_grades`, `offered_classes`, `whole_grade`
-- `students`: `student_id` (PK), `name`, `gender`, `class`, `grade`, `stream`, `intensive_english`, `birth_date` (private), `enrolled_subjects`, `subject_override_notes`, `sport_house`, `club`, `nationality`, `props`
+- `students`: `student_id` (PK), `name`, `gender`, `class`, `grade`, `stream`, `intensive_english`, `enrolled_subjects`, `subject_override_notes`, `sport_house`, `club`, `nationality`, `props`
 - `teaching_assignments`: `assignment_id` (PK), `teacher_code`, `subject_id`, `grade`, `class`, `group_code`, `venue`, `notes`, `removed`
 - `venues`: `venue_id` (PK), `name`, `seating_capacity`
 - `exam_timetable`: `exam_id` (PK), `subject_id`, `paper_name`, `grade`, `exam_date`, `start_time`, `end_time`, `venue_id`, `invigilator_teacher_codes`, `assigned_student_ids`
 - `timetable`: `slot_id` (PK), `teacher_code`, `day`, `period`, `entries`
+- `student_private`: `student_id` (PK), `birth_date` (admin only)
 - `settings`: `key` (PK), `value`
 - `calendar_events`: `event_id` (PK), `title`, `start_date`, `end_date`, `all_day`, `start_time`, `end_time`, `type`, `color`, `notes`, `holiday`
 - `activity_log`: `id`, `who`, `role`, `kind`, `text`, `created_at`
@@ -121,8 +121,8 @@ Never overwrite `supabase-config.js` with placeholders once you have filled it i
 ## 10. Security Model
 
 - Row Level Security (RLS) is enabled on every table.
-- The Supabase publishable (anon) key is public in browser code; protection is enforced by Postgres RLS, column-level `SELECT` grants, and `security definer` functions.
-- Public visitors can read only public columns (`birth_date` on `students` and `teacher_id` on `staff` are withheld from `anon` and omitted from `public_students` and `public_staff`). Student and teacher names are also hidden in the UI until searched or explicitly opened.
+- The Supabase publishable (anon) key is public in browser code; protection is enforced by Postgres RLS and `security definer` functions.
+- Birth dates and TeacherID passcodes are kept in the admin-only tables `student_private` and `staff_private`, so public visitors and Realtime broadcasts never receive them. Student and teacher names are also hidden in the UI until searched or explicitly opened.
 - Admin writes require a verified Google session whose email is listed in `admins` (`is_admin()`).
 - Teacher sign-in uses `TeacherCode` plus `TeacherID` as a light gate (teachers do not use Supabase Auth). Every teacher write goes through a `security definer` RPC (`teacher_upsert_assignment`, `teacher_upsert_timetable_slot`, `teacher_update_student_subject`, `teacher_log_activity`) that checks the code and TeacherID again on the server and restricts changes to that teacher's own assignments, timetable slots, and allowed student subject keys. Teachers cannot permanently delete records.
 - `activity_log` is readable only by the admin.

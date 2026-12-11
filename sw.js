@@ -21,7 +21,7 @@ const APP_SHELL_FILES = [
   './icons/favicon-64.png'
 ];
 
-const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.2/+esm';
+const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

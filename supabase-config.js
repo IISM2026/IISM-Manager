@@ -1,10 +1,11 @@
 // Supabase Connection Configuration
-// Fill in ONLY the three values below with your own Supabase project details.
+// Fill in ONLY the last three values below (URL, publishable key, admin email).
+// SUPABASE_PUBLISHABLE_KEY is the key that starts with sb_publishable_ (Supabase: Settings > API Keys).
 // Keep this file untouched when updating other app files.
 
-export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.2/+esm';
+export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
 export const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
-export const SUPABASE_PUBLISHABLE_KEY = 'YOUR-SUPABASE-PUBLISHABLE-ANON-KEY';
+export const SUPABASE_PUBLISHABLE_KEY = 'YOUR-SUPABASE-PUBLISHABLE-KEY';
 export const ADMIN_EMAIL = 'your-admin-email@gmail.com';
 
 export function isSupabaseConfigured() {

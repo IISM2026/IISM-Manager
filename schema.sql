@@ -28,7 +28,6 @@ create table if not exists public.admins (
 create table if not exists public.staff (
   teacher_code text primary key check (length(btrim(teacher_code)) between 1 and 40),
   name text not null check (length(btrim(name)) between 1 and 160),
-  teacher_id text default '' check (length(teacher_id) <= 40),
   role text not null check (length(btrim(role)) between 1 and 60),
   updated_at timestamptz not null default now()
 );
@@ -63,7 +62,6 @@ create table if not exists public.students (
   grade int not null check (grade between 7 and 11),
   stream text not null default 'Lower' check (stream in ('', 'Lower', 'Science', 'Humanities')),
   intensive_english boolean not null default false,
-  birth_date text not null default '' check (length(birth_date) <= 20),
   enrolled_subjects jsonb not null default '{}'::jsonb check (jsonb_typeof(enrolled_subjects) = 'object'),
   subject_override_notes text not null default '' check (length(subject_override_notes) <= 500),
   sport_house text not null default '' check (length(sport_house) <= 60),
@@ -146,6 +144,18 @@ create table if not exists public.activity_log (
   created_at timestamptz not null default now()
 );
 
+-- Private columns live in separate admin-only tables so they can never reach the
+-- public (anon) key, including through Realtime change broadcasts.
+create table if not exists public.staff_private (
+  teacher_code text primary key references public.staff (teacher_code) on delete cascade on update cascade,
+  teacher_id text not null default '' check (length(teacher_id) <= 40)
+);
+
+create table if not exists public.student_private (
+  student_id text primary key references public.students (student_id) on delete cascade on update cascade,
+  birth_date text not null default '' check (length(birth_date) <= 20)
+);
+
 -- ============================================================================
 -- 3. Indexes
 -- ============================================================================
@@ -182,30 +192,13 @@ end $$;
 -- ============================================================================
 create or replace view public.public_staff
 with (security_invoker = true) as
-select
-  teacher_code,
-  name,
-  role,
-  updated_at
+select teacher_code, name, role, updated_at
 from public.staff;
 
 create or replace view public.public_students
 with (security_invoker = true) as
-select
-  student_id,
-  name,
-  gender,
-  class,
-  grade,
-  stream,
-  intensive_english,
-  enrolled_subjects,
-  subject_override_notes,
-  sport_house,
-  club,
-  nationality,
-  props,
-  updated_at
+select student_id, name, gender, class, grade, stream, intensive_english,
+  enrolled_subjects, subject_override_notes, sport_house, club, nationality, props, updated_at
 from public.students;
 
 -- ============================================================================
@@ -243,10 +236,10 @@ begin
   end if;
   select s.role into v_role
   from public.staff s
+  join public.staff_private sp on sp.teacher_code = s.teacher_code
   where lower(s.teacher_code) = lower(btrim(p_code))
-    and s.teacher_id is not null
-    and btrim(s.teacher_id) <> ''
-    and lower(btrim(s.teacher_id)) = lower(btrim(p_pass));
+    and btrim(sp.teacher_id) <> ''
+    and lower(btrim(sp.teacher_id)) = lower(btrim(p_pass));
   if v_role is null then
     return null;
   end if;
@@ -561,28 +554,29 @@ alter table public.timetable enable row level security;
 alter table public.settings enable row level security;
 alter table public.calendar_events enable row level security;
 alter table public.activity_log enable row level security;
+alter table public.staff_private enable row level security;
+alter table public.student_private enable row level security;
 
 -- Revoke broad access first, then grant safe public read columns
-revoke all on public.admins from anon, authenticated;
-revoke all on public.staff from anon;
-revoke all on public.students from anon;
+revoke all on public.admins, public.staff_private, public.student_private from anon, authenticated;
+revoke all on public.activity_log from anon;
+revoke all on public.public_staff, public.public_students from anon, authenticated;
+revoke insert, update, delete, truncate, references, trigger on
+  public.staff, public.classes, public.subjects, public.students, public.teaching_assignments,
+  public.venues, public.exam_timetable, public.timetable, public.settings, public.calendar_events
+  from anon;
 
-grant select (teacher_code, name, role, updated_at) on public.staff to anon;
-grant select (
-  student_id, name, gender, class, grade, stream, intensive_english,
-  enrolled_subjects, subject_override_notes, sport_house, club, nationality, props, updated_at
-) on public.students to anon;
-
-grant select on public.public_staff, public.public_students to anon, authenticated;
-grant select on public.classes, public.subjects, public.teaching_assignments,
+grant select on public.staff, public.students, public.public_staff, public.public_students,
+  public.classes, public.subjects, public.teaching_assignments,
   public.venues, public.exam_timetable, public.timetable, public.settings, public.calendar_events
   to anon, authenticated;
 
-grant all on public.admins, public.staff, public.classes, public.subjects, public.students,
-  public.teaching_assignments, public.venues, public.exam_timetable, public.timetable,
-  public.settings, public.calendar_events, public.activity_log to authenticated;
+grant all on public.admins, public.staff_private, public.student_private, public.staff, public.classes,
+  public.subjects, public.students, public.teaching_assignments, public.venues, public.exam_timetable,
+  public.timetable, public.settings, public.calendar_events, public.activity_log to authenticated;
 grant usage, select on sequence public.activity_log_id_seq to authenticated;
 
+revoke execute on function public._verify_teacher(text, text) from public, anon, authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
 grant execute on function public.teacher_login(text, text) to anon, authenticated;
 grant execute on function public.teacher_upsert_assignment(text, text, text, int, text, text, text, text, boolean) to anon, authenticated;
@@ -596,6 +590,14 @@ create policy admins_admin_all on public.admins
   for all to authenticated
   using (public.is_admin())
   with check (public.is_admin());
+
+-- Private tables: admin only
+drop policy if exists staff_private_admin_all on public.staff_private;
+create policy staff_private_admin_all on public.staff_private
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists student_private_admin_all on public.student_private;
+create policy student_private_admin_all on public.student_private
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
 -- Public read + Admin write policies
 do $$
@@ -630,19 +632,15 @@ create policy activity_log_admin_delete on public.activity_log
   using (public.is_admin());
 
 -- ============================================================================
--- PRIVACY NOTE: Restricting Student Reads Further
+-- PRIVACY NOTE
 -- ============================================================================
--- Currently, `students` allows anonymous `SELECT` (excluding `birth_date`) so public
--- visitors can browse Grades/Students/Exams/Attendance previews when enabled.
--- To restrict student records so ONLY signed-in admins (or specific server RPCs)
--- can read student names:
---   1. Run: drop policy if exists students_public_read on public.students;
---   2. Run: create policy students_admin_read on public.students for select to authenticated using (public.is_admin());
---   3. Optionally replace public student search with a security-definer RPC that
---      returns only counts or specific matched records after a minimum search length.
--- Also note: Realtime broadcasts row payloads according to table RLS; if strict
--- zero-column leakage over Realtime is required even for birth_date, remove
--- `students` from `supabase_realtime` or move `birth_date` to a separate table.
+-- Birth dates and TeacherID passcodes are stored in student_private and staff_private,
+-- which only the admin can read or write. Public visitors (and Realtime broadcasts)
+-- never see them. Student and staff names, classes and subjects are public so that
+-- timetables and name lists can be viewed without signing in.
+-- To make student records admin-only as well:
+--   drop policy if exists students_public_read on public.students;
+--   create policy students_admin_read on public.students for select to authenticated using (public.is_admin());
 
 -- ============================================================================
 -- 9. Realtime Publication (active daily tables only to conserve Free plan quota)
