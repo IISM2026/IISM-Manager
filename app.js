@@ -291,10 +291,16 @@ function makeMemoryStore() {
     async cocuSave(rows) {
       rows.forEach((r) => {
         const cur = mem[COL.students].get(r.id);
-        if (cur) mem[COL.students].set(r.id, { ...cur, SportHouse: r.house, Club: r.club, Props: { ...(cur.Props || {}), 'Sports / games': r.sports, 'Uniform body': r.uniform } });
+        if (cur) mem[COL.students].set(r.id, { ...cur, SportHouse: r.house, Club: r.club, Props: { ...(cur.Props || {}), 'Sports / games': r.sports, 'Uniform body': r.uniform, 'Elite club': r.elite || '' } });
       });
       notify(COL.students);
       return rows.length;
+    },
+    async tcolorsSave(map, by) {
+      const cur = mem[COL.settings].get('tcolors') || { _id: 'tcolors' };
+      mem[COL.settings].set('tcolors', { ...cur, [by]: { ...map } });
+      notify(COL.settings);
+      return Object.keys(map).length;
     },
     async fbSubmit(message, page, by) {
       const who = by || 'Admin';
@@ -771,8 +777,13 @@ const NAV_GROUPS = [
   { title: 'Admin', ids: ['notices', 'exports', 'audit', 'activity', 'access', 'settings'] }
 ];
 
+/** The Marks side app link: the admin switches it on or off in Settings (separately for the admin's own menu and for teachers and visitors). */
+const marksShown = () => (isAdmin() ? !hiddenForAdmin().has('marks') : !hiddenTabs().has('marks'));
+
 function renderTabs() {
   const nav = $('#tabs');
+  const lm = $('#link-marks');
+  if (lm) lm.hidden = !marksShown();
   const list = orderedTabs().filter((t) => tabShown(t.id));
   const sig = list.map((t) => t.id + ':' + tabLabel(t)).join('|');
   if (nav.dataset.sig === sig) return;
@@ -3420,9 +3431,19 @@ function autoSubjectColor(sid) {
   return hslToHex((i * 137.508 + 20) % 360, 62, 84);
 }
 const subjectColorMap = () => S.settings.find((d) => d._id === 'subjectcolors') || {};
-const subjectColor = (sid) => { const c = subjectColorMap()[sid]; return validColor(c) ? c : autoSubjectColor(sid); };
+/** A teacher's own colours: { "<teacher code>": { "ISL|10": "#aabbcc" } }. They change nothing for anyone else. */
+const teacherColorDoc = () => S.settings.find((d) => d._id === 'tcolors') || {};
+const tcKey = (sid, grade) => `${sid}|${Number(grade) || ''}`;
+const teacherColorOf = (code, sid, grade) => { const m = code ? teacherColorDoc()[code] : null; const c = m && typeof m === 'object' ? m[tcKey(sid, grade)] : ''; return validColor(c) ? c : ''; };
+/** code and grade are optional: with them, the teacher's own colour for that subject and grade wins. */
+const subjectColor = (sid, code, grade) => {
+  const own = teacherColorOf(code, sid, grade);
+  if (own) return own;
+  const c = subjectColorMap()[sid];
+  return validColor(c) ? c : autoSubjectColor(sid);
+};
 /** A slot takes the colour of its (first) subject. */
-const slotColorOf = (slot) => { const en = (slot && slot.Entries) || []; return en.length && en[0].SubjectID ? subjectColor(en[0].SubjectID) : ''; };
+const slotColorOf = (slot) => { const en = (slot && slot.Entries) || []; return en.length && en[0].SubjectID ? subjectColor(en[0].SubjectID, slot.TeacherCode, en[0].Grade) : ''; };
 const slotStyle = (slot) => { const c = slotColorOf(slot); return c ? `style="background:${c};color:${textOn(c)}"` : ''; };
 
 /** Teachers who can appear in the timetable: teaching staff, anyone with an assignment, anyone already placed. */
@@ -3489,7 +3510,7 @@ function ttGridHtml(code, { editable = false } = {}) {
       const cl = clash.get(slotKey(d.id, n));
       const inner = filled
         ? `<span class="tt-v">${esc(p.venues.join(', '))}</span><span class="tt-c">${esc(p.classes.join(' / '))}</span><span class="tt-s">${esc(p.subjects.join(' / '))}</span>${tline}`
-        : `<span class="tt-plus" aria-hidden="true">${editable ? '+' : ''}</span>${tline}`;
+        : `${tline}`;
       const colored = filled && !!slotColorOf(slot);
       const cls = `tt-cell ${filled ? 'tt-filled' : 'tt-empty'} ${colored ? 'tt-colored' : ''} ${orphan ? 'tt-orphan' : ''} ${cl ? 'tt-clash' : ''}`;
       const title = cl ? `Venue ${cl.venue} is also used by ${cl.teachers.filter((t) => t !== code).join(', ')} in this period` : orphan ? 'An assignment placed here has since been removed' : '';
@@ -3499,7 +3520,7 @@ function ttGridHtml(code, { editable = false } = {}) {
     }).join('');
     return `<tr><th scope="row" class="tt-day"><span class="tt-day-s">${d.id}</span><span class="tt-day-f">${d.name}</span></th>${cells}<td class="tt-sum">${per[d.id] || 0}</td></tr>`;
   }).join('');
-  return `<table class="tt-grid"><thead><tr><th class="tt-corner"></th>${head}<th scope="col" class="tt-sumh">Sum of lessons</th></tr></thead><tbody>${rows}</tbody></table>`;
+  return `<table class="tt-grid ${editable && UI.ttPick ? 'tt-picking' : ''}"><thead><tr><th class="tt-corner"></th>${head}<th scope="col" class="tt-sumh">Sum of lessons</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 /** School name, sub line and logo for printed sheets (admin can upload the logo in Settings). */
@@ -3620,9 +3641,12 @@ function timetableBuild() {
   bindActions(root, {
     mode: (t) => { f.mode = t.dataset.mode; timetableRefresh(); },
     chip: (t) => { UI.ttPick = UI.ttPick === t.dataset.chip ? '' : t.dataset.chip; timetableRefresh(); },
+    tcolors: () => openTeacherColors(f.teacher),
     slot: async (t) => {
       if (!f.teacher) return;
       if (UI.ttPick && canEditAs(f.teacher, 'timetable')) { try { await ttPlaceUnit(f.teacher, t.dataset.day, Number(t.dataset.p), UI.ttPick); } catch (e) { /* reported */ } return; }
+      const cell = t.closest('td');
+      if (cell && cell.classList.contains('tt-empty')) { toast('Drag a subject from the list onto this slot, or tap a subject first and then tap the slot.', 'info', 3500); return; }
       openSlotPicker(f.teacher, t.dataset.day, Number(t.dataset.p));
     },
     print: () => { if (!f.teacher) { toast('Choose a teacher first.', 'info'); return; } printHtml(timetableSheetHtml([f.teacher]), { orientation: 'landscape' }); },
@@ -3767,10 +3791,68 @@ function ttTrayHtml(code) {
   S.timetable.filter((s) => s.TeacherCode === code).forEach((s) => (s.Entries || []).forEach((e) => { placed[e.AssignmentId] = (placed[e.AssignmentId] || 0) + 1; }));
   if (UI.ttPick && !units.some((u) => u.a.id === UI.ttPick)) UI.ttPick = '';
   const chips = units.map(({ a, e }) => {
-    const c = subjectColor(e.SubjectID);
+    const c = subjectColor(e.SubjectID, code, e.Grade);
     return `<button type="button" class="tt-chip ${UI.ttPick === a.id ? 'on' : ''}" draggable="true" data-act="chip" data-chip="${esc(a.id)}" style="background:${c};color:${textOn(c)}" title="${esc(subjectName(e.SubjectID) + ' - ' + ttWhoLong(e))}"><b>${esc(e.SubjectID)}</b> ${esc(ttWho(e))}<small>${placed[a.id] || 0}x</small></button>`;
   }).join('');
-  return `<div class="tt-tray"><div class="tt-tray-h"><b>Subjects</b><span class="muted small">${UI.ttPick ? 'Tap slots to place the chosen subject. Tap it again to stop.' : 'Drag onto a slot, or tap a subject and then the slots.'}</span></div><div class="tt-chips">${chips}</div></div>`;
+  const mine = isAdmin() || (!!UI.teacher && UI.teacher.code === code);
+  return `<div class="tt-tray"><div class="tt-tray-h"><b>Subjects</b><span class="muted small">${UI.ttPick ? 'Tap slots to place the chosen subject. Tap it again to stop.' : 'Drag onto a slot, or tap a subject and then the slots.'}</span>${mine ? '<button type="button" class="btn btn-sm tt-colours" data-act="tcolors">Colours</button>' : ''}</div><div class="tt-chips">${chips}</div></div>`;
+}
+
+/** Saves one teacher's own subject colours (map: "ISL|10" -> "#aabbcc"). The admin writes the settings row; a teacher uses a checked database function. */
+async function saveTeacherColors(code, map) {
+  if (isAdmin()) {
+    const cur = { ...teacherColorDoc() };
+    delete cur._id;
+    if (Object.keys(map).length) cur[code] = map; else delete cur[code];
+    await saveDoc('settings', 'tcolors', cur);
+  } else {
+    if (!UI.teacher || UI.teacher.code !== code) throw new Error('You can only change your own colours.');
+    await store.tcolorsSave(map, UI.teacher.code, UI.teacher.pass);
+  }
+}
+
+/** Each teacher picks a colour per subject and grade. Only that teacher's own timetable changes. */
+function openTeacherColors(code) {
+  if (!code) { toast('Choose a teacher first.', 'info'); return null; }
+  if (!(isAdmin() || (UI.teacher && UI.teacher.code === code))) { toast('You can only change your own colours.', 'error'); return null; }
+  const seen = new Map();
+  ttUnits(code).forEach(({ e }) => { const k = tcKey(e.SubjectID, e.Grade); if (!seen.has(k)) seen.set(k, { key: k, sid: e.SubjectID, grade: Number(e.Grade) || '' }); });
+  const list = [...seen.values()];
+  if (!list.length) { toast('No subjects assigned yet.', 'info'); return null; }
+  const pending = {};
+  const rowHtml = (r) => {
+    const c = subjectColor(r.sid, code, r.grade);
+    return `<div class="scolor" data-tr="${esc(r.key)}"><input type="color" class="color-input" data-tck="${esc(r.key)}" value="${esc(c)}" aria-label="Colour for ${esc(subjectName(r.sid))}${r.grade ? ' grade ' + r.grade : ''}"><span><b>${esc(r.sid)}</b> ${esc(subjectName(r.sid))}${r.grade ? ` <small class="muted">Grade ${r.grade}</small>` : ''}</span><button type="button" class="btn btn-sm" data-tcreset="${esc(r.key)}">Use default</button></div>`;
+  };
+  const m = openModal({
+    title: `Subject colours - ${fullName(code)}`,
+    body: `<p class="muted small">Pick a colour for each subject and grade. It only changes how your own timetable looks. Nobody else's timetable changes.</p><div class="scolor-grid" id="tc-list">${list.map(rowHtml).join('')}</div>`,
+    footer: [
+      { label: 'Use default for all', onClick: async (api) => {
+        list.forEach((r) => { pending[r.key] = null; const i = $(`[data-tck="${CSS.escape(r.key)}"]`, api.body); if (i) i.value = subjectColor(r.sid); });
+        return false;
+      } },
+      { label: 'Cancel' },
+      { label: 'Save', kind: 'primary', onClick: async () => {
+        const next = { ...(teacherColorDoc()[code] || {}) };
+        Object.entries(pending).forEach(([k, v]) => { if (v) next[k] = v; else delete next[k]; });
+        await saveTeacherColors(code, next);
+        toast('Colours saved.', 'success', 1600);
+      } }
+    ],
+    onOpen: (api) => {
+      api.body.addEventListener('input', (e) => { const k = e.target.dataset && e.target.dataset.tck; if (k) pending[k] = e.target.value; });
+      api.body.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-tcreset]');
+        if (!b) return;
+        const r = list.find((x) => x.key === b.dataset.tcreset);
+        pending[r.key] = null;
+        const i = $(`[data-tck="${CSS.escape(r.key)}"]`, api.body);
+        if (i) i.value = subjectColor(r.sid);
+      });
+    }
+  });
+  return m;
 }
 
 /** Adds one assigned subject to a slot (the slot takes the subject colour). */
@@ -4822,6 +4904,11 @@ function settingsRefresh() {
     <details class="panel"><summary class="panel-head"><h2>Subject colours</h2><span class="panel-sub">Used on every timetable</span></summary>
       <div class="scolor-grid">${scRows}</div>
       <div class="btn-row"><button type="button" class="btn btn-sm" data-act="scolor-reset">Reset all colours</button></div></details>
+    <div class="panel"><h2>Marks side app</h2>
+      <p class="muted small">The Marks link in the side menu opens the separate Marks app. Switch it off here and the link disappears and the Marks page shows a short notice.</p>
+      <div class="set-row"><span class="tab-name"><b>Marks</b></span><span class="tab-opts">
+        <label class="check" title="Show the Marks link in your own menu"><input type="checkbox" data-tabvis="marks" data-who="me" ${mineHidden.has('marks') ? '' : 'checked'}> Me</label>
+        <label class="check" title="Let teachers and visitors open Marks"><input type="checkbox" data-tabvis="marks" data-who="all" ${hidden.has('marks') ? '' : 'checked'}> Teachers</label></span></div></div>
     <div class="panel"><h2>Tabs</h2>
       <p class="muted small">Drag a row to change the order. Me: show on your tab bar. Teachers: show to teachers and visitors. Click a name to open the tab even when it is hidden.</p>
       <div class="set-list" id="tab-list">${rows}</div>

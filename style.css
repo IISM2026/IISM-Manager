@@ -1070,3 +1070,32 @@ textarea.cell-input { width: 100%; resize: vertical; font: inherit; }
   #conn-pill { display: none; }
 }
 @media print { .notice-bar, .tour, .side-user { display: none !important; } }
+
+/* ---------- v9: COCU sheet dropdowns, sorting, print; timetable slots; subject colours ---------- */
+.side-link[hidden] { display: none; }
+.co-sel { min-width: 140px; width: 100%; }
+.co-fsel { max-width: 200px; }
+.co-info { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0 8px; font-size: .88rem; }
+.co-info:empty { display: none; }
+.co-ic .tcode { margin-right: 2px; }
+.co-sort { all: unset; cursor: pointer; font-weight: 700; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.co-sort:hover { color: var(--teal-700); }
+.co-sort:focus-visible { outline: 3px solid var(--gold-500); outline-offset: 2px; }
+.nowrap { white-space: nowrap; }
+.tt-picking .tt-empty .tt-slot { outline: 2px dashed var(--gold-500); outline-offset: -4px; background: var(--gold-100); }
+.tt-slot:hover { background: var(--gold-100); }
+.tt-tray-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.tt-tray-h .tt-colours { margin-left: auto; }
+.scolor-grid .scolor { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+.scolor-grid .scolor > span { flex: 1; min-width: 0; }
+
+.co-print { color: #000; font-size: 9pt; }
+.co-pmeta { margin: 6px 0; font-size: 10pt; }
+.co-pic { margin: 4px 0 8px; font-size: 9.5pt; }
+.co-ptable { width: 100%; border-collapse: collapse; }
+.co-ptable th, .co-ptable td { border: 1px solid #000; padding: 3px 5px; text-align: left; vertical-align: top; }
+.co-ptable th { background: #e8e8e8; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.co-ptable thead { display: table-header-group; }
+.co-ptable tr { page-break-inside: avoid; }
+.co-ptable .n { width: 24px; text-align: right; }
+.co-sel { min-width: 108px; font-size: .86rem; padding: 4px 6px; }

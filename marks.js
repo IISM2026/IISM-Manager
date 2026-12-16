@@ -129,6 +129,7 @@ async function loadRef() {
   const set = new Map(settings.map((r) => [r.id, r.data || {}]));
   S.cfg = normaliseConfig(set.get('marks'));
   S.brand = set.get('branding') || {};
+  S.appCfg = set.get('app') || {};
 }
 /** Marks are fetched one grade at a time (keeps downloads small). */
 async function ensureMarks(grades, force = false) {
@@ -270,6 +271,11 @@ async function render() {
   const main = $('#main');
   if (!IS_CONFIGURED) { main.innerHTML = `<div class="panel mk-signin"><h2>Not connected</h2><p>${esc(LOAD_ERROR || 'Fill in supabase-config.js first.')}</p></div>`; return; }
   if (!S.ready) { main.innerHTML = '<p class="muted">Loading...</p>'; return; }
+  const offList = (isAdmin() ? (S.appCfg || {}).HiddenAdmin : (S.appCfg || {}).HiddenTabs) || [];
+  if (offList.includes('marks')) {
+    main.innerHTML = `<div class="panel mk-signin"><h2>Marks is switched off</h2><p class="muted">The admin has switched the Marks app off for now. Please check back later.</p><div class="btn-row"><a class="btn btn-primary" href="index.html">Back to Edu Studio</a></div></div>`;
+    return;
+  }
   if (!S.me) {
     main.innerHTML = `<div class="panel mk-signin"><h2>Sign in to see marks</h2>
       <p class="muted">Marks are private. Teachers sign in with their code and passcode; the admin signs in with Google.</p>

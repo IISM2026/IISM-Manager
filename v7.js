@@ -228,7 +228,7 @@ export function installV7(api) {
   function lessonCard(l, idx, rows, future) {
     const day = dayOfIso(V.date);
     const a = l.a;
-    const c = subjectColor(l.e.SubjectID);
+    const c = subjectColor(l.e.SubjectID, l.a && l.a.TeacherCode, l.e.Grade);
     const students = a ? assignmentStudents(a) : [];
     const m = a ? markedOf(rows, a.id || a._id, l.p) : { count: 0, n: {} };
     const label = `${l.e.SubjectID} &middot; ${esc(l.e.Class || (l.e.Group ? `Gr ${l.e.Grade} blk ${l.e.Group}` : `Gr ${l.e.Grade} (all)`))}`;

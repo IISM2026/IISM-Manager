@@ -405,9 +405,18 @@ export function makeSupabaseStore() {
       rows.forEach((r) => {
         const cur = cache.students.get(r.id);
         if (!cur) return;
-        cache.students.set(r.id, { ...cur, SportHouse: r.house, Club: r.club, Props: { ...(cur.Props || {}), 'Sports / games': r.sports, 'Uniform body': r.uniform } });
+        cache.students.set(r.id, { ...cur, SportHouse: r.house, Club: r.club, Props: { ...(cur.Props || {}), 'Sports / games': r.sports, 'Uniform body': r.uniform, 'Elite club': r.elite || '' } });
       });
       emit('students', false);
+      return n;
+    },
+
+    /* ----- a teacher's own subject colours (a checked database function; the admin writes the settings row directly) ----- */
+    async tcolorsSave(map, by, pass) {
+      const n = await rpc('teacher_colors_save', { p_code: by || '', p_pass: pass || '', p_colors: map });
+      const cur = cache.settings.get('tcolors') || { _id: 'tcolors' };
+      cache.settings.set('tcolors', { ...cur, [by]: { ...map } });
+      emit('settings', false);
       return n;
     },
 
