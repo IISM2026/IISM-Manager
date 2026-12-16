@@ -399,6 +399,55 @@ export function makeSupabaseStore() {
     attOverview(date, by, pass) { return rpc('att_overview', { p_code: by || '', p_pass: pass || '', p_date: date }); },
     attRange(from, to, session, by, pass) { return rpc('att_range', { p_code: by || '', p_pass: pass || '', p_from: from, p_to: to, p_session: session }); },
 
+    /* ----- sports and COCU (house, club / society, sports, uniform body) ----- */
+    async cocuSave(rows, by, pass) {
+      const n = await rpc('cocu_save', { p_code: by || '', p_pass: pass || '', p_rows: rows });
+      rows.forEach((r) => {
+        const cur = cache.students.get(r.id);
+        if (!cur) return;
+        cache.students.set(r.id, { ...cur, SportHouse: r.house, Club: r.club, Props: { ...(cur.Props || {}), 'Sports / games': r.sports, 'Uniform body': r.uniform } });
+      });
+      emit('students', false);
+      return n;
+    },
+
+    /* ----- feedback (teachers send through a checked function; only the admin reads) ----- */
+    fbSubmit(message, page, by, pass) { return rpc('feedback_submit', { p_code: by || '', p_pass: pass || '', p_message: message, p_page: page || '' }); },
+    async fbList() {
+      const { data, error } = await supabase.from('feedback').select('*').order('created_at', { ascending: false }).limit(300);
+      if (error) throw wrapErr(error);
+      return data.map((r) => ({ id: r.id, by: r.by_code, message: r.message, page: r.page, status: r.status, at: r.created_at }));
+    },
+    async fbSet(id, status) {
+      const { error } = await supabase.from('feedback').update({ status }).eq('id', id);
+      if (error) throw wrapErr(error);
+    },
+    async fbDelete(id) {
+      const { error } = await supabase.from('feedback').delete().eq('id', id);
+      if (error) throw wrapErr(error);
+    },
+
+    /* ----- in-app notifications ----- */
+    notifSend(n) { return rpc('notif_send', { p_code: '', p_pass: '', p_title: n.title, p_body: n.body || '', p_tab: n.tab || '', p_to: n.to || [], p_kind: n.kind || 'note' }); },
+    notifList(by, pass) { return rpc('notif_list', { p_code: by || '', p_pass: pass || '' }); },
+    notifRead(ids, by, pass) { return rpc('notif_read', { p_code: by || '', p_pass: pass || '', p_ids: ids }); },
+    async notifSent() {
+      const a = await supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(100);
+      if (a.error) throw wrapErr(a.error);
+      const ids = a.data.map((r) => r.id);
+      const reads = {};
+      if (ids.length) {
+        const b = await supabase.from('notification_reads').select('notif_id').in('notif_id', ids).limit(5000);
+        if (b.error) throw wrapErr(b.error);
+        b.data.forEach((r) => { reads[r.notif_id] = (reads[r.notif_id] || 0) + 1; });
+      }
+      return a.data.map((r) => ({ id: r.id, title: r.title, body: r.body, tab: r.tab, kind: r.kind, all: r.to_all, to: r.to_codes || [], by: r.by_code, at: r.created_at, reads: reads[r.id] || 0 }));
+    },
+    async notifDelete(id) {
+      const { error } = await supabase.from('notifications').delete().eq('id', id);
+      if (error) throw wrapErr(error);
+    },
+
     /** Newest rows first, never more than n. */
     async recent(t, field, n) {
       const sp = SPEC[t];

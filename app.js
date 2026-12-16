@@ -23,6 +23,7 @@ import {
 import { parseWorkbook, buildImportPlan, assignmentDocId } from './importer.js';
 import { installFeatures } from './features.js';
 import { installV7 } from './v7.js';
+import { installV8 } from './v8.js';
 
 /* =====================================================================
    1. Tiny helpers
@@ -235,6 +236,8 @@ function cleanDoc(data) {
 function makeMemoryStore() {
   const mem = {};
   const att = new Map();
+  const demoFb = [];
+  const demoNotes = [];
   const listeners = {};
   Object.values(COL).forEach((c) => { mem[c] = new Map(); listeners[c] = new Set(); });
   const notify = (c) => {
@@ -285,6 +288,37 @@ function makeMemoryStore() {
     async attRange(from, to, session) { return [...att.values()].filter((r) => r.s === session && r.d >= from && r.d <= to).map((r) => ({ d: r.d, p: r.p, i: r.i, st: r.st, by: r.by })); },
     async reliefSave(items, by) { items.forEach((it) => mem[COL.relief].set(it.id, cleanDoc({ ...it.doc, By: by || 'Admin' }))); notify(COL.relief); },
     async reliefDelete(ids) { ids.forEach((id) => mem[COL.relief].delete(id)); notify(COL.relief); },
+    async cocuSave(rows) {
+      rows.forEach((r) => {
+        const cur = mem[COL.students].get(r.id);
+        if (cur) mem[COL.students].set(r.id, { ...cur, SportHouse: r.house, Club: r.club, Props: { ...(cur.Props || {}), 'Sports / games': r.sports, 'Uniform body': r.uniform } });
+      });
+      notify(COL.students);
+      return rows.length;
+    },
+    async fbSubmit(message, page, by) {
+      const who = by || 'Admin';
+      const now = Date.now();
+      const mine = demoFb.filter((f) => f.by === who);
+      if (mine.some((f) => now - new Date(f.at).getTime() < 30000)) throw new Error('Please wait a moment before sending another message.');
+      if (mine.filter((f) => now - new Date(f.at).getTime() < 3600000).length >= 3) throw new Error('You have sent 3 messages in the last hour. Please try again later.');
+      demoFb.unshift({ id: 'fb' + now, by: who, message, page, status: 'new', at: new Date().toISOString() });
+      return { ok: true };
+    },
+    async fbList() { return demoFb.map((f) => ({ ...f })); },
+    async fbSet(id, status) { const f = demoFb.find((x) => x.id === id); if (f) f.status = status; },
+    async fbDelete(id) { const i = demoFb.findIndex((x) => x.id === id); if (i >= 0) demoFb.splice(i, 1); },
+    async notifSend(n) {
+      const id = 'n' + Date.now() + Math.random().toString(36).slice(2, 5);
+      demoNotes.unshift({ id, title: n.title, body: n.body || '', tab: n.tab || '', kind: n.kind || 'note', all: !(n.to || []).length, to: n.to || [], by: 'Admin', at: new Date().toISOString(), reads: new Set() });
+      return id;
+    },
+    async notifList(by) {
+      return demoNotes.filter((n) => n.all || n.to.includes(by)).map((n) => ({ id: n.id, title: n.title, body: n.body, tab: n.tab, kind: n.kind, at: n.at, read: n.reads.has(by) }));
+    },
+    async notifRead(ids, by) { demoNotes.forEach((n) => { if (ids.includes(n.id)) n.reads.add(by); }); return ids.length; },
+    async notifSent() { return demoNotes.map((n) => ({ id: n.id, title: n.title, body: n.body, tab: n.tab, kind: n.kind, all: n.all, to: n.to, by: n.by, at: n.at, reads: n.reads.size })); },
+    async notifDelete(id) { const i = demoNotes.findIndex((n) => n.id === id); if (i >= 0) demoNotes.splice(i, 1); },
     async recent(c, field, n) {
       return [...mem[c].entries()].map(([id, d]) => ({ ...JSON.parse(JSON.stringify(d)), _id: id }))
         .sort((a, b) => String(b[field]).localeCompare(String(a[field]))).slice(0, n);
@@ -550,12 +584,12 @@ const passFor = (code) => (!isAdmin() && UI.teacher && (UI.teacher.code === code
 /** Teacher-aware save / remove. Teachers cannot delete, so a removal blanks or flags the record and the app hides it. */
 function describeWrite(key, data, removed) {
   if (key === 'assignments') {
-    const who = data.Class ? `class ${data.Class}` : data.Group === WHOLE_GRADE_GROUP ? `whole grade ${data.Grade}` : `grade ${data.Grade} group ${data.Group}`;
+    const who = data.Class ? `class ${data.Class}` : data.Group === WHOLE_GRADE_GROUP ? `whole grade ${data.Grade}` : `grade ${data.Grade} block ${data.Group}`;
     return removed ? `Removed ${data.SubjectID} (${who})` : `Added or changed ${data.SubjectID} (${who})${data.Venue ? ' at ' + data.Venue : ''}`;
   }
   if (key === 'timetable') {
     const en = data.Entries || [];
-    return en.length ? `Timetable ${data.Day} period ${data.Period}: ${uniq(en.map((e) => e.SubjectID + ' ' + (e.Class || (e.Group === WHOLE_GRADE_GROUP ? 'Gr ' + e.Grade : 'Gr ' + e.Grade + ' grp ' + e.Group)))).join(', ')}` : `Cleared timetable ${data.Day} period ${data.Period}`;
+    return en.length ? `Timetable ${data.Day} period ${data.Period}: ${uniq(en.map((e) => e.SubjectID + ' ' + (e.Class || (e.Group === WHOLE_GRADE_GROUP ? 'Gr ' + e.Grade : 'Gr ' + e.Grade + ' blk ' + e.Group)))).join(', ')}` : `Cleared timetable ${data.Day} period ${data.Period}`;
   }
   return `Changed ${COL[key]}`;
 }
@@ -646,6 +680,7 @@ function scheduleRender() {
     renderQueued = false;
     UI.built.forEach((v) => { if (v !== UI.tab) UI.stale.add(v); });
     refreshView(UI.tab);
+    document.dispatchEvent(new CustomEvent('iism-data'));
   });
 }
 
@@ -680,11 +715,13 @@ const TAB_DEFS = [
   { id: 'timetable', label: 'Timetable', who: 'teacher', hideable: true },
   { id: 'attendance', label: 'Attendance', who: 'teacher', hideable: true },
   { id: 'relief', label: 'Relief', who: 'coord:Relief', hideable: true },
+  { id: 'cocu', label: 'Sports & COCU', who: 'coord:Cocu', hideable: true },
   { id: 'calendar', label: 'Calendar', who: 'public', hideable: true },
   { id: 'exams', label: 'Exams', who: 'public', hideable: true },
   { id: 'exports', label: 'Exports', who: 'admin' },
   { id: 'audit', label: 'Audit', who: 'admin' },
   { id: 'activity', label: 'Activity log', who: 'admin' },
+  { id: 'notices', label: 'Messages', who: 'admin' },
   { id: 'access', label: 'Access', who: 'admin' },
   { id: 'settings', label: 'Settings', who: 'admin' }
 ];
@@ -729,9 +766,9 @@ function tabShown(id) {
 
 const NAV_GROUPS = [
   { title: '', ids: ['home', 'dashboard'] },
-  { title: 'People', ids: ['students', 'teachers', 'classes', 'subjects', 'homeroom', 'mysubjects'] },
+  { title: 'People', ids: ['students', 'teachers', 'classes', 'subjects', 'homeroom', 'mysubjects', 'cocu'] },
   { title: 'Daily', ids: ['timetable', 'attendance', 'relief', 'calendar', 'exams'] },
-  { title: 'Admin', ids: ['exports', 'audit', 'activity', 'access', 'settings'] }
+  { title: 'Admin', ids: ['notices', 'exports', 'audit', 'activity', 'access', 'settings'] }
 ];
 
 function renderTabs() {
@@ -902,6 +939,7 @@ function renderAuth() {
   const topIn = $('#btn-top-signin');
   if (topIn) topIn.hidden = !tBtn || tBtn.hidden || !!UI.teacher;
   updateAdminVisibility();
+  document.dispatchEvent(new CustomEvent('iism-auth'));
 }
 
 function initAuth() {
@@ -1274,13 +1312,13 @@ function computeAlerts() {
   for (const st of S.students) {
     for (const [sn, g] of Object.entries(st.EnrolledSubjects || {})) {
       if (!c.subjectByName[sn]) { unmapped.set(`${sn} (unknown subject)`, (unmapped.get(`${sn} (unknown subject)`) || 0) + 1); continue; }
-      if (!teachersFor(c, st, sn, g).length) { const k = shownGroup(st, sn) ? `${sn} group ${g}` : sn; unmapped.set(k, (unmapped.get(k) || 0) + 1); }
+      if (!teachersFor(c, st, sn, g).length) { const k = shownGroup(st, sn) ? `${sn} block ${g}` : sn; unmapped.set(k, (unmapped.get(k) || 0) + 1); }
     }
   }
   if (unmapped.size) alerts.push({
-    kind: 'warn', title: `${unmapped.size} subject group(s) have students but no teacher`,
+    kind: 'warn', title: `${unmapped.size} subject block(s) have students but no teacher`,
     detail: [...unmapped.entries()].slice(0, 8).map(([k, n]) => `${k}: ${n}`).join('; ') + (unmapped.size > 8 ? ' ...' : ''),
-    go: ['subjects'], label: 'Map groups'
+    go: ['subjects'], label: 'Map blocks'
   });
 
   // invalid assignments
@@ -1330,7 +1368,7 @@ function dashboardBuild() {
       <div class="panel-head">
         <h2>Teacher workload</h2>
         <div class="inline-controls"><label for="work-sort" class="muted">Sort by</label>
-          <select id="work-sort" class="cell-input"><option value="students">Students</option><option value="units">Subjects / groups</option><option value="classes">Classes</option><option value="name">Name</option></select>
+          <select id="work-sort" class="cell-input"><option value="students">Students</option><option value="units">Subjects / blocks</option><option value="classes">Classes</option><option value="name">Name</option></select>
           <label class="check"><input type="checkbox" id="work-all"> include non-teaching staff</label>
         </div>
       </div>
@@ -1393,7 +1431,7 @@ function dashboardRefresh() {
   rows.sort((a, b) => sort === 'name' ? natCompare(a.name, b.name) : (b[sort] - a[sort]) || natCompare(a.name, b.name));
   $('#work-sort').value = sort;
   const max = Math.max(1, ...rows.map((r) => r.students));
-  $('#dash-work').innerHTML = `<table class="data"><thead><tr><th>Code</th><th>Name</th><th>Role</th><th class="num">Students</th><th class="load-col">Load</th><th class="num">Subjects / groups</th><th class="num">Classes</th><th class="num">Invigilations</th></tr></thead><tbody>
+  $('#dash-work').innerHTML = `<table class="data"><thead><tr><th>Code</th><th>Name</th><th>Role</th><th class="num">Students</th><th class="load-col">Load</th><th class="num">Subjects / blocks</th><th class="num">Classes</th><th class="num">Invigilations</th></tr></thead><tbody>
     ${rows.map((r) => `<tr class="clickable" data-act="teacher" data-code="${esc(r.code)}" tabindex="0">
       <td><b>${esc(r.code)}</b></td><td>${esc(r.name)}</td><td><small>${esc(r.role)}</small></td>
       <td class="num">${r.students}</td><td><div class="bar bar-ok"><div class="bar-fill" style="width:${Math.round((r.students / max) * 100)}%"></div></div></td>
@@ -1411,9 +1449,9 @@ function openTeacherDetail(code) {
   return openModal({
     title: `${staff.Name}${staff.Name !== code ? ` (${code})` : ''}`, wide: true,
     body: `
-      <p class="muted">${esc(staff.Role)}${hrClasses.length ? ' &middot; Homeroom ' + esc(hrClasses.join(', ')) : ''} &middot; ${w ? w.students.size : 0} unique students &middot; ${entries.length} subject/group units &middot; ${w ? w.classes.size : 0} classes</p>
+      <p class="muted">${esc(staff.Role)}${hrClasses.length ? ' &middot; Homeroom ' + esc(hrClasses.join(', ')) : ''} &middot; ${w ? w.students.size : 0} unique students &middot; ${entries.length} subject/block units &middot; ${w ? w.classes.size : 0} classes</p>
       <h3>Subjects taught</h3>
-      <table class="data"><thead><tr><th>Subject / class or group</th><th class="num">Students</th><th></th></tr></thead><tbody>
+      <table class="data"><thead><tr><th>Subject / class or block</th><th class="num">Students</th><th></th></tr></thead><tbody>
       ${entries.map(([, u], i) => `<tr><td>${esc(u.label)}</td><td class="num">${u.students.size}</td><td class="actions"><button type="button" class="btn btn-sm" data-unit="${i}">Name list</button></td></tr>`).join('') || '<tr><td colspan="3" class="empty">No teaching units.</td></tr>'}</tbody></table>
       ${examOn() ? `<h3>Exam invigilation</h3>
       <table class="data"><thead><tr><th>Date</th><th>Time</th><th>Exam</th><th>Venue</th></tr></thead><tbody>
@@ -1670,7 +1708,7 @@ function studentsBuild() {
         <select id="st-grade" class="cell-input" aria-label="Grade"></select>
         <select id="st-stream" class="cell-input" aria-label="Stream"></select>
         <select id="st-subject" class="cell-input" aria-label="Subject"></select>
-        <select id="st-group" class="cell-input" aria-label="Group"></select>
+        <select id="st-group" class="cell-input" aria-label="Block"></select>
         <select id="st-status" class="cell-input" aria-label="Status"></select>
         <select id="st-sort" class="cell-input" aria-label="Sort names">${sortOptionsHtml(UI.f.students.sort)}</select>
       </div>
@@ -1733,7 +1771,7 @@ function describeStudentFilter(f) {
   if (f.cls) bits.push('Class ' + f.cls);
   if (f.grade) bits.push('Grade ' + f.grade);
   if (f.stream) bits.push(f.stream);
-  if (f.subject) bits.push(f.subject + (f.group ? ' group ' + f.group : ''));
+  if (f.subject) bits.push(f.subject + (f.group ? ' block ' + f.group : ''));
   if (f.status) bits.push('status: ' + f.status);
   if (f.q) bits.push(`search "${f.q}"`);
   return bits.join(' - ') || 'All students';
@@ -1778,7 +1816,7 @@ function studentsRefresh() {
   fillSelect($('#st-stream', root), [STREAM.LOWER, ...UPPER_STREAMS], f.stream, 'All streams');
   fillSelect($('#st-subject', root), S.subjects.map((s) => s.Name), f.subject, 'All subjects');
   const grouped = !!f.subject && subjectIsGroupBased(f.subject);
-  fillSelect($('#st-group', root), grouped ? groupCodesFor(f.subject) : [], grouped ? f.group : '', grouped ? 'All groups' : 'Group (group subjects)');
+  fillSelect($('#st-group', root), grouped ? groupCodesFor(f.subject) : [], grouped ? f.group : '', grouped ? 'All blocks' : 'Block (block subjects)');
   $('#st-group', root).disabled = !grouped;
   fillSelect($('#st-status', root), [
     { value: 'missing', label: 'Missing required' }, { value: 'extra', label: 'Takes extra subjects' }, { value: 'exception', label: 'Exception / note' },
@@ -1899,8 +1937,8 @@ function openBulkEnrolModal(ids, mode) {
     title: adding ? `Enrol ${ids.length} student(s) in a subject` : `Remove a subject from ${ids.length} student(s)`,
     body: `<div class="form-grid">
       <div class="full"><label class="lbl" for="be-sub">Subject</label><select id="be-sub" class="cell-input">${options(S.subjects.map((s) => s.Name), '')}</select></div>
-      ${adding ? `<div><label class="lbl" for="be-grp">Group code</label><input id="be-grp" class="cell-input" list="be-dl"><datalist id="be-dl"></datalist></div>
-      <div class="check-wrap"><label class="check"><input type="checkbox" id="be-over" checked> Overwrite the group if already enrolled</label></div>` : ''}
+      ${adding ? `<div><label class="lbl" for="be-grp">Block code</label><input id="be-grp" class="cell-input" list="be-dl"><datalist id="be-dl"></datalist></div>
+      <div class="check-wrap"><label class="check"><input type="checkbox" id="be-over" checked> Overwrite the block if already enrolled</label></div>` : ''}
       <div class="full note">Students with an approved exception are changed too - this is a manual action. Extra subjects are allowed and will be tagged, not blocked.</div></div>`,
     footer: [
       { label: 'Cancel' },
@@ -1975,7 +2013,7 @@ function openStudentEditor(id) {
     const groups = groupCodesFor(n);
     return `<div class="enrol-row" data-sub="${esc(n)}">
       <label class="check"><input type="checkbox" data-en ${g !== undefined ? 'checked' : ''}> <span>${esc(n)}</span></label>
-      <input class="cell-input grp" data-grp ${subjectIsGroupBased(n) ? '' : 'hidden'} list="dl-en-${i}" value="${esc(g !== undefined ? g : defaultGroupFor(c.subjectByName[n] || { Name: n }))}" aria-label="Group for ${esc(n)}">
+      <input class="cell-input grp" data-grp ${subjectIsGroupBased(n) ? '' : 'hidden'} list="dl-en-${i}" value="${esc(g !== undefined ? g : defaultGroupFor(c.subjectByName[n] || { Name: n }))}" aria-label="Block for ${esc(n)}">
       <datalist id="dl-en-${i}">${groups.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
       <span class="enrol-tag"></span></div>`;
   }).join('');
@@ -2315,7 +2353,7 @@ function subjectsRefresh() {
         { h: 'ID', cell: (r) => `<b>${esc(r.SubjectID)}</b>` },
         { h: 'Subject', cell: (r) => esc(r.Name) },
         { h: 'Offered to grades', cell: (r) => (subjectGrades(r).map((x) => `<span class="chip">${x}</span>`).join(' ') || '<span class="muted">none</span>') + (subjectIsWholeGrade(r) ? ' <span class="chip chip-paper" title="Timetable only: taught to the whole grade, no student enrolment">whole grade</span>' : '') + (r.OfferedClasses && r.OfferedClasses.length ? ` <small class="muted" title="Only these classes">${esc(r.OfferedClasses.join(', '))}</small>` : '') },
-        { h: 'Groups &rarr; teacher', cell: (r) => {
+        { h: 'Blocks &rarr; teacher', cell: (r) => {
           const own = Object.entries(r.Groups || {}).map(([k, t]) => ({ k, t, g: '' }));
           const fromAssign = S.assignments.filter((a) => a.SubjectID === r.SubjectID && a.Group && a.Group !== WHOLE_GRADE_GROUP && !own.some((o) => o.k === a.Group && o.t === a.TeacherCode)).map((a) => ({ k: a.Group, t: a.TeacherCode, g: a.Grade }));
           return [...own, ...fromAssign].sort((a, b) => natCompare(a.k, b.k) || natCompare(a.t, b.t)).map((o) => `<span class="chip" title="${esc(teacherName(o.t))}">${esc(o.k)} &rarr; ${esc(o.t)}${o.g ? ' <small class="muted">Gr ' + esc(o.g) + '</small>' : ''}</span>`).join(' ') || '<span class="muted">-</span>';
@@ -2405,7 +2443,7 @@ function openSubjectAssign(subjectId, grade) {
       return `<tr><td><b>${esc(cid)}</b></td><td>Whole class</td><td>${esc(a.TeacherCode)} <small class="muted">${esc(teacherName(a.TeacherCode))}</small></td><td>${esc(a.Venue || cid)}</td><td class="num">${enrolled} / ${(c.studentsByClass[cid] || []).length}</td>
         <td class="actions"><button type="button" class="btn btn-sm btn-danger-ghost" data-rm="${esc(a.id)}">Remove</button></td></tr>`;
     }).concat(groupAssigns().sort((a, b) => natCompare(a.Group, b.Group)).map((a) =>
-      `<tr><td>Grade ${esc(a.Grade)}</td><td>${a.Group === WHOLE_GRADE_GROUP ? 'Whole grade' : 'Group ' + esc(a.Group)}</td><td>${esc(a.TeacherCode)} <small class="muted">${esc(teacherName(a.TeacherCode))}</small></td><td>${esc(a.Venue || '-')}</td><td class="num">${assignmentStudentCount(a)}</td>
+      `<tr><td>Grade ${esc(a.Grade)}</td><td>${a.Group === WHOLE_GRADE_GROUP ? 'Whole grade' : 'Subject block'}</td><td>${esc(a.TeacherCode)} <small class="muted">${esc(teacherName(a.TeacherCode))}</small></td><td>${esc(a.Venue || '-')}</td><td class="num">${assignmentStudentCount(a)}</td>
         <td class="actions"><button type="button" class="btn btn-sm btn-danger-ghost" data-rm="${esc(a.id)}">Remove</button></td></tr>`));
     return rows.join('') || '<tr><td colspan="6" class="empty">Nothing assigned yet.</td></tr>';
   };
@@ -2415,18 +2453,19 @@ function openSubjectAssign(subjectId, grade) {
       <h3>Current assignments (Grade ${grade})</h3>
       <table class="data"><thead><tr><th>Class / grade</th><th>Type</th><th>Teacher</th><th>Venue</th><th class="num">Enrolled</th><th></th></tr></thead><tbody id="sa-current">${current()}</tbody></table>
       <h3>New assignment</h3>
-      <div class="seg" role="radiogroup" aria-label="Assignment type">
-        <label class="check"><input type="radio" name="sa-mode" value="class" ${subjectIsWholeGrade(sub) ? '' : 'checked'}> Whole class (default)</label>
-        <label class="check"><input type="radio" name="sa-mode" value="group"> No class: Grade ${grade} group</label>
-        <label class="check"><input type="radio" name="sa-mode" value="whole" ${subjectIsWholeGrade(sub) ? 'checked' : ''}> Whole grade (every class together, for example PE)</label>
-      </div>
+      ${subjectIsWholeGrade(sub)
+    ? `<div class="seg" hidden><input type="radio" name="sa-mode" value="whole" checked></div>`
+    : `<div class="seg" role="radiogroup" aria-label="Assignment type">
+        <label class="check"><input type="radio" name="sa-mode" value="class" checked> Whole class</label>
+        <label class="check"><input type="radio" name="sa-mode" value="group"> Subject block (students from different classes)</label>
+      </div>`}
       <div class="form-grid">
         <div class="full" id="sa-class-box"><span class="lbl">Grade ${grade} classes</span><div class="check-grid check-wrap">${classBoxes}</div>
           <label class="check"><input type="checkbox" id="sa-enrol" checked> Also enrol every student of the selected classes in ${esc(sub.Name)}; Intensive English exclusions are respected</label></div>
         <div id="sa-grade-box" hidden><span class="lbl">Grade</span><div class="grade-fixed">Grade ${grade}</div></div>
-        <div class="full" id="sa-group-box" hidden><span class="lbl">Groups and teachers</span><div id="sa-group-rows"></div><button type="button" class="btn btn-sm" id="sa-group-add">+ Add group</button><datalist id="sa-groups">${uniq([...Object.keys(sub.Groups || {}), ...groupAssigns().map((a) => a.Group)]).map((gc) => `<option value="${esc(gc)}">`).join('')}</datalist></div>
+        <div class="full" id="sa-group-box" hidden><span class="lbl">Teachers and venues of the blocks</span><div id="sa-group-rows"></div><button type="button" class="btn btn-sm" id="sa-group-add">+ Add another teacher</button></div>
         <div id="sa-teacher-box"><label class="lbl" for="sa-teacher">Teacher</label>${teacherSel}</div>
-        <div><label class="lbl" for="sa-venue">Venue (optional)</label><select id="sa-venue" class="cell-input">${options(assignVenueOptions(''), '', { blank: '- default (the class room) -' })}</select></div>
+        <div id="sa-venue-box"><label class="lbl" for="sa-venue">Venue (optional)</label><select id="sa-venue" class="cell-input">${options(assignVenueOptions(''), '', { blank: '- default (the class room) -' })}</select></div>
         <div class="full"><label class="lbl" for="sa-notes">Notes</label><input id="sa-notes" class="cell-input" placeholder="optional"></div>
         <div class="full note" id="sa-hint"></div>
       </div>`,
@@ -2471,20 +2510,23 @@ function openSubjectAssign(subjectId, grade) {
             toast(`${sub.Name} assigned to the whole of Grade ${grade} for ${teacher}.`, 'success');
             return true;
           }
-          const rows = $$('.sa-grow', m.el).map((r) => ({ group: $('.sa-g', r).value.trim().toUpperCase(), teacher: $('.sa-gt', r).value })).filter((r) => r.group || r.teacher);
-          if (!rows.length || rows.some((r) => !r.group || !r.teacher)) { toast('Enter a group code and teacher on every row.', 'error'); return false; }
-          if (uniq(rows.map((r) => r.group)).length !== rows.length) { toast('Each group code can be used once.', 'error'); return false; }
+          const rows = $$('.sa-grow', m.el).map((r) => ({ teacher: $('.sa-gt', r).value, venue: $('.sa-gv', r).value })).filter((r) => r.teacher || r.venue);
+          if (!rows.length) { toast('Choose a teacher and a venue.', 'error'); return false; }
+          if (rows.some((r) => !r.teacher)) { toast('Choose a teacher on every row.', 'error'); return false; }
+          if (rows.some((r) => !r.venue)) { toast('A subject block always needs a venue.', 'error'); return false; }
+          if (uniq(rows.map((r) => r.teacher)).length !== rows.length) { toast('Each teacher can be added once per block list.', 'error'); return false; }
+          rows.forEach((r) => { r.group = String(r.teacher).toUpperCase(); });
           const taken = gClasses.map((cl) => cl.ClassID).filter((cid) => classAssigns().some((a) => normalizeClassId(a.Class, classIds) === cid));
           if (gClasses.length && taken.length === gClasses.length) {
             toast(`Every Grade ${grade} class already has ${sub.Name}. Remove one first.`, 'error', 7000);
             return false;
           }
           if (taken.length) {
-            const go = await confirmDialog(`${taken.join(', ')} already have ${esc(sub.Name)} assigned as a whole class and keep their class teacher. This group will apply only to students in the other Grade ${grade} classes. Continue?`, { okLabel: 'Assign group' });
+            const go = await confirmDialog(`${taken.join(', ')} already have ${esc(sub.Name)} assigned as a whole class and keep their class teacher. This block will apply only to students in the other Grade ${grade} classes. Continue?`, { okLabel: 'Assign block' });
             if (!go) return false;
           }
-          await runBatch(rows.map((r) => { const data = { TeacherCode: r.teacher, SubjectID: subjectId, Grade: grade, Class: '', Group: r.group, Venue: venue, Notes: notes }; return { type: 'set', col: COL.assignments, id: assignmentDocId(data), data }; }));
-          toast(`${rows.length} group(s) of ${sub.Name} assigned.`, 'success');
+          await runBatch(rows.map((r) => { const data = { TeacherCode: r.teacher, SubjectID: subjectId, Grade: grade, Class: '', Group: r.group, Venue: r.venue, Notes: notes }; return { type: 'set', col: COL.assignments, id: assignmentDocId(data), data }; }));
+          toast(`${rows.length} block(s) of ${sub.Name} assigned.`, 'success');
           return true;
         }
       }
@@ -2497,14 +2539,15 @@ function openSubjectAssign(subjectId, grade) {
         $('#sa-grade-box', root).hidden = mode === 'class';
         $('#sa-group-box', root).hidden = mode !== 'group';
         $('#sa-teacher-box', root).hidden = mode === 'group';
-        if (mode === 'whole') { $('#sa-hint', root).textContent = `${sub.Name} is taught to every class of Grade ${grade} together (the timetable shows all the classes). It is a timetable item only: students are not enrolled in it and it does not change the curriculum checks.`; return; }
+        $('#sa-venue-box', root).hidden = mode === 'group';
+        if (mode === 'whole') { $('#sa-hint', root).textContent = `${sub.Name} is taught to every class of Grade ${grade} together (the timetable shows all the classes). Choose the teacher and venue. It is a timetable item only: students are not enrolled in it and it does not change the curriculum checks.`; return; }
         if (mode === 'class') { $('#sa-hint', root).textContent = 'Whole-class assignment is the default. The teacher you choose teaches every student of the ticked classes, replacing any teacher already assigned to that class for this subject. The venue defaults to the class room.'; return; }
         const taken = gClasses.filter((cl) => classAssigns().some((a) => normalizeClassId(a.Class, classIds) === cl.ClassID)).map((cl) => cl.ClassID);
         $('#sa-hint', root).textContent = taken.length
-          ? `Grade ${grade}: ${taken.join(', ')} already have a whole-class teacher and keep it. A group only applies to students in the other classes. Different groups of the same subject are told apart by their group code.`
-          : `No class has ${sub.Name} assigned as a whole class, so it is assigned to Grade ${grade} and told apart by group code. Add as many groups as needed.`;
+          ? `Grade ${grade}: ${taken.join(', ')} already have a whole-class teacher and keep it. A subject block only applies to students in the other classes. Add each teacher of the block with the venue they teach in. Then tick the block for each student under My subjects or the student's Subjects.`
+          : `Use a subject block when the students of ${sub.Name} come from different classes. Add each teacher of the block with the venue they teach in (a venue is always needed).`;
       };
-      const groupRow = () => `<div class="kv-row sa-grow"><input class="cell-input sa-g" list="sa-groups" placeholder="Group (01, Q1)" aria-label="Group code"><select class="cell-input sa-gt" aria-label="Teacher">${options(teacherOptions(), '', { blank: '- teacher -' })}</select><button type="button" class="icon-btn" data-grm aria-label="Remove row">&times;</button></div>`;
+      const groupRow = () => `<div class="kv-row sa-grow"><select class="cell-input sa-gt" aria-label="Teacher">${options(teacherOptions(), '', { blank: '- teacher -' })}</select><select class="cell-input sa-gv" aria-label="Venue">${options(assignVenueOptions(''), '', { blank: '- venue (required) -' })}</select><button type="button" class="icon-btn" data-grm aria-label="Remove row">&times;</button></div>`;
       $('#sa-group-rows', root).innerHTML = groupRow();
       $('#sa-group-add', root).addEventListener('click', () => $('#sa-group-rows', root).insertAdjacentHTML('beforeend', groupRow()));
       root.addEventListener('click', (ev) => { const x = ev.target.closest('[data-grm]'); if (x && $$('.sa-grow', root).length > 1) x.closest('.sa-grow').remove(); });
@@ -2602,8 +2645,8 @@ function openSubjectEditor(id) {
         <div class="full"><span class="lbl">Classes</span>
           <div id="sj-classes" class="sj-classes"></div></div>
         <div class="full"><label class="check"><input type="checkbox" id="sj-whole" ${subjectIsWholeGrade(sub) ? 'checked' : ''}> Whole-grade subject: taught to every class of the grade together and placed in the timetable only (for example PE). Students are not enrolled in it.</label></div>
-        <div class="full"><span class="lbl">Groups (code &rarr; TeacherCode) - used only for students whose class has no whole-class assignment</span><div id="sj-groups">${Object.entries(sub.Groups || {}).sort((a, b) => natCompare(a[0], b[0])).map(([g, t]) => groupRow(g, t)).join('')}</div>
-          <button type="button" class="btn btn-sm" id="sj-addg">+ Add group</button></div>
+        <div class="full"><span class="lbl">Blocks (code &rarr; TeacherCode) - used only for students whose class has no whole-class assignment</span><div id="sj-groups">${Object.entries(sub.Groups || {}).sort((a, b) => natCompare(a[0], b[0])).map(([g, t]) => groupRow(g, t)).join('')}</div>
+          <button type="button" class="btn btn-sm" id="sj-addg">+ Add block</button></div>
         <p class="full muted small">Exam papers are set per grade: Subjects &rarr; choose a grade &rarr; Papers. Every subject has one paper by default; Quran, Iqra' and Tahfiz have none.</p>
       </div>`,
     footer: [
@@ -2715,7 +2758,7 @@ function teachersBuild() {
       <input type="search" id="tc-q" class="cell-input grow" placeholder="Search teacher name or code" aria-label="Search teachers">
       <select id="tc-sort" class="cell-input" aria-label="Sort teachers">
         <option value="code">Sort: Code A to Z</option><option value="name">Sort: Name A to Z</option>
-        <option value="students">Sort: Most students</option><option value="units">Sort: Most subjects / groups</option>
+        <option value="students">Sort: Most students</option><option value="units">Sort: Most subjects / blocks</option>
       </select>
       <span class="muted" id="tc-summary"></span>
     </div>
@@ -3207,7 +3250,7 @@ function openExamEditor(id, duplicateOf = null) {
     $('#ex-match', root).innerHTML = `
       <div class="inline-controls"><span class="lbl">Assign students by</span>
         <label class="check"><input type="radio" name="ex-mm" data-mm="class" ${matchMode === 'class' ? 'checked' : ''}> Class <small class="muted">(default)</small></label>
-        <label class="check"><input type="radio" name="ex-mm" data-mm="group" ${matchMode === 'group' ? 'checked' : ''}> Group</label></div>
+        <label class="check"><input type="radio" name="ex-mm" data-mm="group" ${matchMode === 'group' ? 'checked' : ''}> Block</label></div>
       ${matchMode === 'class'
     ? `
       <div class="check-grid">${classes.map((x) => `<label class="check"><input type="checkbox" data-mc="${esc(x)}" ${allCls || selClasses.has(x) ? 'checked' : ''}> ${esc(x)}</label>`).join('') || '<span class="muted">no classes for this grade</span>'}</div>`
@@ -3309,7 +3352,7 @@ function openExamStudents(id) {
         <button class="btn btn-sm" id="es-addbtn">Add</button>
         <button class="btn btn-sm" id="es-rematch">Re-match</button>
       </div>
-      <div class="table-wrap"><table class="data"><thead><tr><th class="num">#</th><th>StudentID</th><th>Name</th><th>Class</th><th>Group</th><th class="admin-only"></th></tr></thead><tbody id="es-body"></tbody></table></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th class="num">#</th><th>StudentID</th><th>Name</th><th>Class</th><th>Block</th><th class="admin-only"></th></tr></thead><tbody id="es-body"></tbody></table></div>
       <div class="es-inv"><h3>Invigilation</h3>${(e.InvigilatorTeacherCodes || []).length ? `<ul class="inv-list">${[...e.InvigilatorTeacherCodes].sort(natCompare).map((k) => `<li><b>${esc(fullName(k))}</b> <span class="muted">${esc(k)}</span></li>`).join('')}</ul>` : '<p class="muted">No invigilators assigned yet.</p>'}</div>`,
     footer: [
       { label: 'Print list', onClick: () => { previewStudentList(sorted(), title, sub, { invigilators: e.InvigilatorTeacherCodes || [] }); return false; } },
@@ -3400,9 +3443,9 @@ function ttUnits(code) {
 
 const ttVenueLabel = (id) => { const v = ctx().venueById[id]; return v && !v.IsClass ? v.Name : (id || ''); };
 const isWholeGrade = (e) => !e.Class && e.Group === WHOLE_GRADE_GROUP;
-const ttWho = (e) => (e.Class ? e.Class : isWholeGrade(e) ? `Gr ${e.Grade || '?'} (all)` : `Gr ${e.Grade || '?'}${e.Group ? ' grp ' + e.Group : ''}`);
+const ttWho = (e) => (e.Class ? e.Class : isWholeGrade(e) ? `Gr ${e.Grade || '?'} (all)` : `Gr ${e.Grade || '?'}${e.Group ? ' blk ' + e.Group : ''}`);
 /** Longer wording for lists and pickers. */
-const ttWhoLong = (e) => (e.Class ? `Class ${e.Class}` : isWholeGrade(e) ? `Grade ${e.Grade || '?'} (whole grade)` : `Grade ${e.Grade || '?'} group ${e.Group}`);
+const ttWhoLong = (e) => (e.Class ? `Class ${e.Class}` : isWholeGrade(e) ? `Grade ${e.Grade || '?'} (whole grade)` : `Grade ${e.Grade || '?'} block ${e.Group}`);
 /** On the printed sheet a whole-grade lesson lists every class of the grade, like the school sheet (9F/9G/9R). */
 const ttWhoPrint = (e) => (isWholeGrade(e) ? (gradeClasses(e.Grade).map((cl) => cl.ClassID).join('/') || `Gr ${e.Grade}`) : ttWho(e));
 
@@ -3630,7 +3673,7 @@ function timetableRefresh() {
     ? `${done} of ${units.length} inserted ${done === units.length ? badge('All placed', 'ok') : badge(`${units.length - done} not placed yet`, 'warn')}`
     : '';
   const orphans = Object.values(map).flatMap((s) => (s.Entries || []).filter((e) => e.AssignmentId && !units.some((u) => u.a.id === e.AssignmentId)).map((e) => `${slotKey(s.Day, s.Period)} ${e.SubjectID} ${ttWho(e)}`));
-  checkEl.innerHTML = `<table class="data"><thead><tr><th>Subject</th><th>Class / grade group</th><th>Venue</th><th class="num">Students</th><th class="num">Periods</th><th>Placed in</th><th>Status</th></tr></thead><tbody>
+  checkEl.innerHTML = `<table class="data"><thead><tr><th>Subject</th><th>Class / block</th><th>Venue</th><th class="num">Students</th><th class="num">Periods</th><th>Placed in</th><th>Status</th></tr></thead><tbody>
     ${units.map(({ a, e }) => {
       const at = placed[a.id] || [];
       return `<tr class="${at.length ? '' : 'row-warn'}"><td><b>${esc(e.SubjectID)}</b> <small class="muted">${esc(subjectName(e.SubjectID))}</small></td><td>${esc(ttWhoLong(e))}</td>
@@ -3892,7 +3935,7 @@ function listSections(list, { subject = '', group = '', flat = false } = {}) {
   });
   const keys = [...map.keys()].sort(natCompare);
   if (!keys.length) return [{ key: '', label: '', students: [] }];
-  return keys.map((k) => ({ key: k, label: byGroup ? `${subject} - group ${k || '?'}` : `Class ${k || '?'}`, students: map.get(k) }));
+  return keys.map((k) => ({ key: k, label: byGroup ? `${subject} - block ${k || '?'}` : `Class ${k || '?'}`, students: map.get(k) }));
 }
 
 /**
@@ -3949,7 +3992,7 @@ function teacherSheetHtml(code) {
   const hr = homeroomClassesOf(code).map((x) => x.ClassID);
   const teach = simpleTable(['Subject / group', 'Students', 'Venue'], units.map((u) => [esc(u.label), u.students, esc(u.venue)]), { emptyText: 'No teaching allocation recorded.' });
   return `<section class="sheet">${sheetHead(`${st.Name} (${code})`, `${st.Role}${st.TeacherID ? ' - ' + st.TeacherID : ''}${hr.length ? ' - Homeroom ' + hr.join(', ') : ''}`)}
-    <p class="sheet-meta">${w ? w.students.size : 0} unique students &middot; ${units.length} subject/group units &middot; ${w ? w.classes.size : 0} classes</p>
+    <p class="sheet-meta">${w ? w.students.size : 0} unique students &middot; ${units.length} subject/block units &middot; ${w ? w.classes.size : 0} classes</p>
     <h2>Teaching allocation</h2>${teach}</section>`;
 }
 
@@ -4060,7 +4103,7 @@ function exportsBuild() {
         <div><label class="lbl" for="xa-cls">Class</label><select id="xa-cls" class="cell-input"></select></div>
         <div><label class="lbl" for="xa-grade">Grade</label><select id="xa-grade" class="cell-input"></select></div>
         <div><label class="lbl" for="xa-subject">Subject</label><select id="xa-subject" class="cell-input"></select></div>
-        <div><label class="lbl" for="xa-group">Group</label><select id="xa-group" class="cell-input"></select></div>
+        <div><label class="lbl" for="xa-group">Block</label><select id="xa-group" class="cell-input"></select></div>
         <div class="full"><span class="lbl">Order of the names</span><div id="xa-sorts" class="sort-box"></div></div>
       </div>
       <div class="btn-row"><button class="btn btn-primary" data-act="xa-print">Preview and print</button><span class="muted" id="xa-info"></span></div>
@@ -4122,7 +4165,7 @@ function exportsRefresh() {
   fillSelect($('#xa-grade'), GRADES.map(String), f.grade, 'All grades');
   fillSelect($('#xa-subject'), S.subjects.map((x) => x.Name), f.subject, 'All subjects');
   const grouped = !!f.subject && subjectIsGroupBased(f.subject);
-  fillSelect($('#xa-group'), grouped ? groupCodesFor(f.subject) : [], grouped ? f.group : '', grouped ? 'All groups' : 'Group (group subjects)');
+  fillSelect($('#xa-group'), grouped ? groupCodesFor(f.subject) : [], grouped ? f.group : '', grouped ? 'All blocks' : 'Block (block subjects)');
   $('#xa-group').disabled = !grouped;
   const x = exportList();
   $('#xa-info').textContent = `${x.list.length} student(s) - ${x.subtitle}`;
@@ -4154,7 +4197,7 @@ const AUDIT_MODES = [
   ['all', 'All issues'], ['missing', 'Missing required subjects'], ['extra', 'Taking extra subjects'], ['exception', 'Manual exceptions'], ['nostream', 'No stream set']
 ];
 const AUD = { A: { kind: 'subject', value: '' }, B: { kind: 'subject', value: '' }, sort: 'class' };
-const KIND_LABEL = { teacher: 'Teacher', subject: 'Subject', group: 'Subject + Group', class: 'Class', exam: 'Exam' };
+const KIND_LABEL = { teacher: 'Teacher', subject: 'Subject', group: 'Subject + Block', class: 'Class', exam: 'Exam' };
 
 function auditRows() {
   const f = UI.f.audit;
@@ -4238,7 +4281,7 @@ function compareOptions(kind) {
   switch (kind) {
     case 'teacher': return teacherOptions(S.staff.filter((s) => isTeachingRole(s.Role) || workload()[s.TeacherCode]));
     case 'subject': return S.subjects.map((s) => ({ value: s.Name, label: s.Name }));
-    case 'group': return S.subjects.filter((s) => subjectIsGroupBased(s.Name)).flatMap((s) => groupCodesFor(s.Name).map((g) => ({ value: `${s.Name}||${g}`, label: `${s.Name} - group ${g}${s.Groups && s.Groups[g] ? ' (' + s.Groups[g] + ')' : ''}` })));
+    case 'group': return S.subjects.filter((s) => subjectIsGroupBased(s.Name)).flatMap((s) => groupCodesFor(s.Name).map((g) => ({ value: `${s.Name}||${g}`, label: `${s.Name} - block ${g}${s.Groups && s.Groups[g] ? ' (' + s.Groups[g] + ')' : ''}` })));
     case 'class': return S.classes.map((x) => ({ value: x.ClassID, label: x.ClassID }));
     case 'exam': return [...S.exams].sort(compareExams).map((e) => ({ value: e.ExamID, label: `${examLabel(e)} - G${e.Grade} - ${e.Date}` }));
     default: return [];
@@ -4505,14 +4548,25 @@ function initResponsive() {
 
 function openThemePicker() {
   const T = window.IISMTheme;
-  if (!T) { toast('Theme colours are not available in this browser.', 'error'); return null; }
+  if (!T) { toast('Customise is not available in this browser.', 'error'); return null; }
+  const school = () => { const a = appSettings(); return { f: a.Font || 'comfortaa', s: a.FontSize || 'm' }; };
+  const curFont = () => T.getOwnFont() || school();
   const cur = T.get();
+  const f0 = curFont();
   return openModal({
-    title: 'Your favourite colour',
-    body: `      <div class="swatch-row" role="radiogroup" aria-label="Preset colours">${T.PRESETS.map((p) => `<button type="button" class="swatch ${p.hex.toLowerCase() === cur.toLowerCase() ? 'on' : ''}" style="background:${p.hex}" data-hex="${p.hex}" title="${esc(p.name)}" aria-label="${esc(p.name)}"></button>`).join('')}</div>
-      <div class="form-grid"><div><label class="lbl" for="th-custom">Any other colour</label><input type="color" id="th-custom" class="color-input" value="${esc(cur)}"></div></div>`,
+    title: 'Customise',
+    body: `      <p class="muted small">These choices are for you only and are kept on this device.</p>
+      <span class="lbl">Colour</span>
+      <div class="swatch-row" role="radiogroup" aria-label="Preset colours">${T.PRESETS.map((p) => `<button type="button" class="swatch ${p.hex.toLowerCase() === cur.toLowerCase() ? 'on' : ''}" style="background:${p.hex}" data-hex="${p.hex}" title="${esc(p.name)}" aria-label="${esc(p.name)}"></button>`).join('')}</div>
+      <div class="form-grid">
+        <div><label class="lbl" for="th-custom">Any other colour</label><input type="color" id="th-custom" class="color-input" value="${esc(cur)}"></div>
+        <div><label class="lbl" for="th-mode">Light or dark</label><select id="th-mode" class="cell-input"><option value="auto" ${T.getMode() === 'auto' ? 'selected' : ''}>Follow my device</option><option value="light" ${T.getMode() === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${T.getMode() === 'dark' ? 'selected' : ''}>Dark</option></select></div>
+        <div><label class="lbl" for="th-font">Font</label><select id="th-font" class="cell-input">${Object.entries(T.FONTS).map(([k, f]) => `<option value="${k}" ${f0.f === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
+        <div><label class="lbl" for="th-size">Text size</label><select id="th-size" class="cell-input">${Object.entries(T.SIZES).map(([k, f]) => `<option value="${k}" ${f0.s === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
+      </div>
+      <p class="th-sample">The quick brown fox jumps over the lazy dog. 0123456789</p>`,
     footer: [
-      { label: 'Reset to default', onClick: () => { T.set(T.DEFAULT); return true; } },
+      { label: 'Reset everything', onClick: () => { T.set(T.DEFAULT); T.setMode('auto'); T.clearOwnFont(); const sf = school(); T.applyFont(sf.f, sf.s, false); toast('Back to the school defaults.', 'success', 1800); return true; } },
       { label: 'Done', kind: 'primary' }
     ],
     onOpen: (api) => {
@@ -4525,6 +4579,10 @@ function openThemePicker() {
         $$('.swatch', root).forEach((x) => x.classList.toggle('on', x === b));
       });
       $('#th-custom', root).addEventListener('input', (e) => { T.set(e.target.value); $$('.swatch', root).forEach((x) => x.classList.remove('on')); });
+      $('#th-mode', root).addEventListener('change', (e) => T.setMode(e.target.value));
+      const font = () => T.setOwnFont($('#th-font', root).value, $('#th-size', root).value);
+      $('#th-font', root).addEventListener('change', font);
+      $('#th-size', root).addEventListener('change', font);
     }
   });
 }
@@ -4534,6 +4592,8 @@ function openThemePicker() {
    ===================================================================== */
 
 const ICONS = {
+  cocu: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8 20h8M10 17h4"/>',
+  notices: '<path d="M4 10v4h3l7 4V6L7 10z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
   students: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>',
   teachers: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
   mysubjects: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>',
@@ -4644,7 +4704,7 @@ function settingsBuild() {
     }
     if (e.target.id === 'st-font' || e.target.id === 'st-fsize') {
       const font = $('#st-font', root).value, size = $('#st-fsize', root).value;
-      try { await saveTabSettings({ Font: font, FontSize: size }); applyAppearance(); toast('Font saved for everyone.', 'success', 1800); } catch (err) { /* reported */ }
+      try { await saveTabSettings({ Font: font, FontSize: size }); applyAppearance(); toast('Default font saved.', 'success', 1800); } catch (err) { /* reported */ }
       return;
     }
     if (e.target.id === 'st-mode') { window.IISMTheme.setMode(e.target.value); return; }
@@ -4753,7 +4813,7 @@ function settingsRefresh() {
           <div><button type="button" class="btn" data-act="brand-save">Save name</button></div>
         </div></div></div>
     <div class="panel"><h2>Look</h2>
-      <p class="muted small">Font and size apply to everyone. Light or dark is for this device only.</p>
+      <p class="muted small">This is the default font and size for everyone. Each person can choose their own with Customise in the side menu.</p>
       <div class="form-grid">
         <div><label class="lbl" for="st-font">Font</label><select id="st-font" class="cell-input">${Object.entries(window.IISMTheme.FONTS).map(([k, f]) => `<option value="${k}" ${(app.Font || 'comfortaa') === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
         <div><label class="lbl" for="st-fsize">Text size</label><select id="st-fsize" class="cell-input">${Object.entries(window.IISMTheme.SIZES).map(([k, f]) => `<option value="${k}" ${(app.FontSize || 'm') === k ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
@@ -4795,9 +4855,9 @@ function mySubjectsBuild() {
   });
 }
 
-const msLabel = (a) => (a.Class ? `Class ${a.Class}` : a.Group === WHOLE_GRADE_GROUP ? 'Whole grade' : `Group ${a.Group}`);
+const msLabel = (a) => (a.Class ? `Class ${a.Class}` : a.Group === WHOLE_GRADE_GROUP ? 'Whole grade' : `Block ${a.Group}`);
 
-/** The students who take one assignment (a class subject, a group, or a whole grade), boys first like the attendance sheet. */
+/** The students who take one assignment (a class subject, a subject block, or a whole grade), boys first like the attendance sheet. */
 function assignmentStudents(a) {
   const c = ctx();
   const sub = c.subjectById[a.SubjectID];
@@ -4893,7 +4953,7 @@ async function msAttendance(id, kind) {
   } catch (e) { toast(e && e.message ? e.message : 'The sheet could not be made.', 'error'); }
 }
 
-/** The Add subject popup: grade, subject, whole class / group / whole grade, venue and notes. */
+/** The Add subject popup: grade, subject, whole class or subject block, venue and notes (PE, a whole-grade subject, needs only a venue). */
 function openMsAdd() {
   const code = isAdmin() ? UI.f.mysubjects.as : (UI.teacher && UI.teacher.code);
   if (!code) { toast(isAdmin() ? 'Choose a teacher.' : 'Sign in as a teacher first.', 'error'); return null; }
@@ -4915,7 +4975,7 @@ function openMsAdd() {
       } else if (st.mode === 'whole') {
         pick = `<div class="full note">Taught to every class of Grade ${esc(st.grade)} together. No students are enrolled.</div>`;
       } else {
-        pick = `<div><label class="lbl" for="ms-group">Group code</label><input id="ms-group" class="cell-input" list="ms-groups" value="${esc(st.group)}" placeholder="01, 02, Q1"><datalist id="ms-groups">${groupCodesFor(sub.Name).map((g) => `<option value="${esc(g)}">`).join('')}</datalist></div>`;
+        pick = `<div class="full note">A subject block is for students who come from different classes. It is recorded under your short name (${esc(code)}), so there is no code to type. A venue is required.</div>`;
       }
     }
     const keep = $('#ms-notes', root) ? $('#ms-notes', root).value : '';
@@ -4923,9 +4983,9 @@ function openMsAdd() {
     root.innerHTML = `<div class="form-grid">
       <div><label class="lbl" for="ms-grade">Grade</label><select id="ms-grade" class="cell-input">${options(grades.map((g) => ({ value: g, label: `Grade ${g}` })), st.grade, { blank: '- choose -' })}</select></div>
       <div><label class="lbl" for="ms-subject">Subject</label><select id="ms-subject" class="cell-input" ${st.grade ? '' : 'disabled'}>${options(subs.map((x) => ({ value: x.SubjectID, label: `${x.SubjectID} - ${x.Name}` })), st.subject, { blank: '- choose -' })}</select></div>
-      ${sub ? `<div class="full seg"><label class="check"><input type="radio" name="ms-mode" value="class" ${st.mode === 'class' ? 'checked' : ''}> Whole class</label><label class="check"><input type="radio" name="ms-mode" value="group" ${st.mode === 'group' ? 'checked' : ''}> Group</label><label class="check"><input type="radio" name="ms-mode" value="whole" ${st.mode === 'whole' ? 'checked' : ''}> Whole grade</label></div>
-      ${pick}
-      <div><label class="lbl" for="ms-venue">Venue (optional)</label><select id="ms-venue" class="cell-input">${options(assignVenueOptions(''), keepV, { blank: '- default (the class room) -' })}</select></div>
+      ${sub && st.mode !== 'whole' ? `<div class="full seg"><label class="check"><input type="radio" name="ms-mode" value="class" ${st.mode === 'class' ? 'checked' : ''}> Whole class</label><label class="check"><input type="radio" name="ms-mode" value="group" ${st.mode === 'group' ? 'checked' : ''}> Subject block</label></div>` : ''}
+      ${sub ? `${pick}
+      <div><label class="lbl" for="ms-venue">${st.mode === 'group' ? 'Venue (required)' : 'Venue (optional)'}</label><select id="ms-venue" class="cell-input">${options(assignVenueOptions(''), keepV, { blank: st.mode === 'group' ? '- choose venue -' : '- default (the class room) -' })}</select></div>
       <div><label class="lbl" for="ms-notes">Notes</label><input id="ms-notes" class="cell-input" placeholder="optional" value="${esc(keep)}"></div>` : ''}
     </div>`;
   };
@@ -4945,7 +5005,7 @@ function openMsAdd() {
         else if (t.id === 'ms-subject') { st.subject = t.value; st.mode = subjectIsWholeGrade(c.subjectById[t.value]) ? 'whole' : (st.mode === 'whole' ? 'class' : st.mode); draw(root); }
         else if (t.name === 'ms-mode') { st.mode = t.value; draw(root); }
       });
-      api.el.addEventListener('input', (e) => { if (e.target.id === 'ms-group') st.group = e.target.value; });
+      
     }
   });
   return m;
@@ -4966,13 +5026,13 @@ async function msAdd(code, st, modal) {
     if (!picked.length) { toast('Tick at least one class.', 'error'); return false; }
     picked.forEach((cid) => items.push({ TeacherCode: code, SubjectID: sub.SubjectID, Grade: grade, Class: cid, Group: '', Venue: venue, Notes: notes }));
   } else {
-    const group = ($('#ms-group', modal).value || '').trim().toUpperCase();
-    if (!group) { toast('Enter a group code.', 'error'); return false; }
+    const group = String(code).toUpperCase();
+    if (!venue) { toast('A subject block always needs a venue.', 'error'); return false; }
     items.push({ TeacherCode: code, SubjectID: sub.SubjectID, Grade: grade, Class: '', Group: group, Venue: venue, Notes: notes });
   }
   try {
     for (const data of items) await saveAs('assignments', code, assignmentDocId(data), data);
-    const where = items.map((d) => d.Class ? d.Class : d.Group === WHOLE_GRADE_GROUP ? 'whole grade ' + d.Grade : 'group ' + d.Group).join(', ');
+    const where = items.map((d) => d.Class ? d.Class : d.Group === WHOLE_GRADE_GROUP ? 'whole grade ' + d.Grade : 'block ' + d.Group).join(', ');
     let extraMsg = '';
     const whole = items[0].Group === WHOLE_GRADE_GROUP;
     const track = isTrackSubject(grade, sub.Name);
@@ -5041,13 +5101,13 @@ function openEnrolModal(assignmentId) {
     if (!st.IntensiveEnglish && IE_SUBJECTS.includes(sub.Name)) return 'Not an Intensive English student';
     if (!classOffered(sub, st.Class)) return `${sub.Name} is not offered to ${st.Class}`;
     if (!cid) { const ct = classTeacher(st.Class); if (ct) return `Class teacher ${ct.TeacherCode}`; }
-    if (cur !== undefined && cur !== group && !isAdmin()) return `Already in group ${cur}`;
+    if (cur !== undefined && cur !== group && !isAdmin()) return `Already in block ${cur}`;
     return '';
   };
   const rows = cand.map((st) => { const locked = lock(st); const on = (st.EnrolledSubjects || {})[sub.Name] === group; return { st, locked, on, sib: !locked && !on ? trackSibling(st, sub.Name) : '' }; });
   const classesIn = uniq(cand.map((x) => x.Class));
   const m = openModal({
-    title: `Students - ${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' group ' + group}`, wide: true,
+    title: `Students - ${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' block ' + group}`, wide: true,
     body: `<div class="toolbar"><input type="search" id="en-q" class="cell-input grow" placeholder="Search name or ID" aria-label="Search students">
         ${classesIn.length > 1 ? `<select id="en-cls" class="cell-input" aria-label="Class">${options(classesIn, '', { blank: 'All classes' })}</select>` : ''}
         <button type="button" class="btn btn-sm" data-en="all">Tick shown</button><button type="button" class="btn btn-sm" data-en="none">Untick shown</button>
@@ -5069,7 +5129,7 @@ function openEnrolModal(assignmentId) {
           if (!ops.length) { toast('No change to save.', 'info'); return true; }
           const switched = ops.filter((o) => o.replace).length;
           const added = ops.filter((o) => o.group).length - switched, removed = ops.length - ops.filter((o) => o.group).length;
-          await enrolStudents(a.TeacherCode, ops, `${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' group ' + group}: ${added} added, ${switched} switched track, ${removed} removed`);
+          await enrolStudents(a.TeacherCode, ops, `${sub.Name} ${cid ? 'class ' + cid : 'Grade ' + grade + ' block ' + group}: ${added} added, ${switched} switched track, ${removed} removed`);
           toast(`${added} added${switched ? `, ${switched} switched track` : ''}, ${removed} removed.`, 'success');
           return true;
         }
@@ -5205,7 +5265,7 @@ function homeroomRefresh() {
       <button type="button" class="btn btn-sm" data-act="print">Print</button></div>
     ${homeroomLine(cid) ? `<p class="hr-line"><b>${esc(homeroomLine(cid))}</b></p>` : ''}
     ${probs.length ? `<div class="note note-warn"><b>To fix</b><ul>${probs.map((p) => `<li>${p}</li>`).join('')}</ul></div>` : '<div class="note">No problems found.</div>'}
-    <div class="table-wrap sheet-scroll"><table class="data sj-table"><thead><tr><th class="num">#</th><th class="sticky-name">Name</th><th>Sex</th>${cols.map((col) => `<th class="sj-head" title="${esc(col.name)}">${esc(col.id)}</th>`).join('')}<th>Check</th><th></th></tr></thead>
+    <div class="table-wrap sheet-scroll tbl-scroll"><table class="data sj-table"><thead><tr><th class="num">#</th><th class="sticky-name">Name</th><th>Sex</th>${cols.map((col) => `<th class="sj-head" title="${esc(col.name)}">${esc(col.id)}</th>`).join('')}<th>Check</th><th></th></tr></thead>
       <tbody>${rows || `<tr><td colspan="${5 + cols.length}" class="empty">No students in this class.</td></tr>`}</tbody></table></div>
     <p class="muted small">Each subject shows the short name of its teacher. ? means no teacher yet, + an extra subject. Click a name for details, Subjects to change what the student takes.</p></div>`;
 }
@@ -5259,7 +5319,7 @@ function openHomeroomEditor(sid) {
     if (!groupApplies(st, name)) return '';
     const codes = groupCodesFor(name);
     const have = cur[name];
-    return `<select class="cell-input hr-grp" data-grp="${esc(name)}" aria-label="Group for ${esc(name)}">${options(codes, have || codes[0] || '')}</select>`;
+    return `<select class="cell-input hr-grp" data-grp="${esc(name)}" aria-label="Block for ${esc(name)}">${options(codes, have || codes[0] || '')}</select>`;
   };
   const row = (name, checked) => `<label class="check hr-sub"><input type="checkbox" data-sub="${esc(name)}" ${checked ? 'checked' : ''}> ${esc(name)}</label>${groupSel(name)}`;
   const body = `${homeroomLine(st.Class) ? `<p class="hr-line"><b>${esc(homeroomLine(st.Class))}</b></p>` : ''}
@@ -5320,10 +5380,12 @@ const FEATURE_API = {
   ensureXLSX, loadScript, logActivity, showTab, requireAdmin, defaultGroupFor, assignmentStudentCount, WHOLE_GRADE_GROUP,
   docId, entryLabel, TT_DAYS, TT_PERIOD_NUMBERS, periodInfo, slotsOfTeacher, assignmentStudents, teachingStaff, homeroomClassesOf,
   coordCan, coordTeachers, coordRule, roleLevel, departments, departmentOf, subjectColor, textOn, confirmDialog,
+  appSettings, openThemePicker, setSidebar, sidebarOpen, tabAllowed, tabLabel, renderTabs, openTeacherLogin,
   venueLabel: (id) => { const v = allVenues().find((x) => x.VenueID === id); return v ? v.Name : (id || ''); }
 };
 installFeatures(FEATURE_API);
 installV7(FEATURE_API);
+installV8(FEATURE_API);
 
 /** Menu button, backdrop, light/dark button and the school-wide font. */
 const MODE_ICONS = {
@@ -5337,12 +5399,14 @@ function updateModeButton() {
   b.querySelector('svg').innerHTML = dark ? MODE_ICONS.sun : MODE_ICONS.moon;
   b.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
 }
-/** Applies the font the admin chose in Settings (everyone sees it); the choice is also cached on this device. */
+/** Applies the school default font from Settings, unless this person chose their own in Customise. */
 function applyAppearance() {
   const T = window.IISMTheme;
   if (!T) return;
   const a = appSettings();
   if (a.Font || a.FontSize) T.applyFont(a.Font || 'comfortaa', a.FontSize || 'm', true);
+  const own = T.getOwnFont && T.getOwnFont();
+  if (own) T.applyFont(own.f, own.s, false); /* a person's own choice wins over the school default */
 }
 function initChrome() {
   let saved = null;

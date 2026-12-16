@@ -432,7 +432,7 @@ export function computeWorkload(ctx) {
         const w = get(t);
         const u = viaClass
           ? unit(t, `${subj.SubjectID}|C${st.Class}`, `${sname} - class ${st.Class}`, sname)
-          : unit(t, `${subj.SubjectID}|G${st.Grade}|${group}`, `${sname} - G${st.Grade} group ${group}`, sname);
+          : unit(t, `${subj.SubjectID}|G${st.Grade}|${group}`, `${sname} - G${st.Grade} block ${group}`, sname);
         u.students.add(st.StudentID);
         w.students.add(st.StudentID);
         w.classes.add(st.Class);
@@ -445,7 +445,7 @@ export function computeWorkload(ctx) {
     if (!subj || !a.TeacherCode) continue;
     const cls = normalizeClassId(a.Class, Object.keys(ctx.classById));
     const label = a.Group
-      ? `${subj.Name} - G${a.Grade} group ${a.Group}`
+      ? `${subj.Name} - G${a.Grade} block ${a.Group}`
       : `${subj.Name} - class ${cls}`;
     const key = a.Group ? `${subj.SubjectID}|G${a.Grade}|${a.Group}` : `${subj.SubjectID}|C${cls}`;
     const w = get(a.TeacherCode);
@@ -464,7 +464,7 @@ export function computeWorkload(ctx) {
       if (!t || liveGroups.has(`${subj.SubjectID}|${group}`)) continue;
       const w = get(t);
       const exists = [...w.units.keys()].some((k) => k.startsWith(subj.SubjectID + '|') && k.endsWith('|' + group));
-      if (!exists) unit(t, `${subj.SubjectID}|*|${group}`, `${subj.Name} - group ${group}`, subj.Name);
+      if (!exists) unit(t, `${subj.SubjectID}|*|${group}`, `${subj.Name} - block ${group}`, subj.Name);
     }
   }
   // 4) Whole-class assignments count the class's enrolled students
@@ -759,9 +759,9 @@ export function entryFromAssignment(a, classIds) {
   };
 }
 
-/** Short text for a timetable entry, e.g. "10G ISL" or "Gr 9 MAT grp 01". */
+/** Short text for a timetable entry, e.g. "10G ISL" or "Gr 9 MAT blk 01". */
 export function entryLabel(e) {
-  const who = e.Class ? e.Class : e.Group === WHOLE_GRADE_GROUP ? `Gr ${e.Grade || '?'} (all)` : `Gr ${e.Grade || '?'}${e.Group ? ' grp ' + e.Group : ''}`;
+  const who = e.Class ? e.Class : e.Group === WHOLE_GRADE_GROUP ? `Gr ${e.Grade || '?'} (all)` : `Gr ${e.Grade || '?'}${e.Group ? ' blk ' + e.Group : ''}`;
   return `${e.SubjectID} - ${who}`;
 }
 

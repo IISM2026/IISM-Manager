@@ -73,7 +73,7 @@ function installAttendance(api) {
       classLabel = `Grade ${grade}`; gradeLabel = `${grade}`; groupLabel = 'Whole grade';
       list = S.students.filter((s) => gradeOfStudent(s) === Number(grade));
     } else if (sub && group) {
-      classLabel = `Grade ${grade}`; gradeLabel = `${grade} (group ${group})`; groupLabel = group;
+      classLabel = `Grade ${grade}`; gradeLabel = `${grade} (block ${group})`; groupLabel = group;
       list = S.students.filter((s) => gradeOfStudent(s) === Number(grade) && (s.EnrolledSubjects || {})[sub.Name] === group);
     }
     if (!teacher && sub) {

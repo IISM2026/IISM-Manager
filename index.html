@@ -31,21 +31,26 @@
       <span class="pill" id="conn-pill">Connecting&hellip;</span>
       <span class="user-chip" id="user-chip" hidden></span>
       <button class="btn btn-sm top-signin" id="btn-top-signin" type="button" hidden>Teacher sign in</button>
+      <button class="icon-btn" id="btn-bell" type="button" aria-label="Notifications" title="Notifications" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z"/><path d="M10 21h4"/></svg><span class="bell-dot" id="bell-dot" hidden>0</span></button>
+      <button class="icon-btn" id="btn-feedback" type="button" aria-label="Send feedback" title="Send feedback" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.5h5"/></svg></button>
       <button class="icon-btn mode-btn" id="btn-mode" type="button" aria-label="Switch light and dark mode" title="Light / dark"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
     </div>
   </header>
 
   <div class="banner banner-warn" id="demo-banner" hidden></div>
+  <div id="notice-bar" class="notice-bar" aria-live="polite"></div>
 
   <div class="shell">
     <aside class="sidebar" id="sidebar" aria-label="Menu">
+      <button class="side-user" id="side-user" type="button" hidden aria-label="Your profile and look"></button>
       <nav class="side-nav" id="tabs" role="tablist" aria-label="Sections"></nav>
       <div class="side-account">
         <a class="side-link" id="link-marks" href="marks.html"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Marks</span></a>
         <button class="side-link" id="btn-teacher" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Teacher sign in</span></button>
         <button class="side-link" id="btn-signin" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg><span>Admin sign in</span></button>
         <button class="side-link" id="btn-signout" type="button" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M16 8l4 4-4 4M20 12H9"/></svg><span>Sign out</span></button>
-        <button class="side-link" id="btn-theme" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="9" cy="10" r="1"/><circle cx="14" cy="9" r="1"/><circle cx="15" cy="14" r="1"/></svg><span>Colour</span></button>
+        <button class="side-link" id="btn-theme" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="9" cy="10" r="1"/><circle cx="14" cy="9" r="1"/><circle cx="15" cy="14" r="1"/></svg><span>Customise</span></button>
+        <button class="side-link" id="btn-tour" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M10 9l5 3-5 3z"/></svg><span>Demo walkthrough</span></button>
         <button class="side-link" id="btn-refresh" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg><span>Refresh</span></button>
         <button class="side-link" id="btn-install" type="button" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Install</span></button>
       </div>
@@ -69,6 +74,8 @@
     <section class="view" id="view-exports" data-view="exports" hidden></section>
     <section class="view" id="view-audit" data-view="audit" hidden></section>
     <section class="view" id="view-activity" data-view="activity" hidden></section>
+    <section class="view" id="view-cocu" data-view="cocu" hidden></section>
+    <section class="view" id="view-notices" data-view="notices" hidden></section>
     <section class="view" id="view-access" data-view="access" hidden></section>
     <section class="view" id="view-settings" data-view="settings" hidden></section>
   </main>

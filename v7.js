@@ -14,6 +14,8 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const fmtLong = (iso) => { const d = parseIso(iso); return `${DOW3[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`; };
 const STATUS = { P: 'Present', A: 'Absent', L: 'Late', E: 'Excused' };
+/** Attendance is Present or Absent; older Late counts as Present and Excused as Absent. */
+const normSt = (k) => (k === 'L' ? 'P' : k === 'E' ? 'A' : k);
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 export function installV7(api) {
@@ -218,10 +220,10 @@ export function installV7(api) {
   function markedOf(rows, session, period) {
     const r = rows.filter((x) => x.s === session && x.p === period);
     const n = { P: 0, A: 0, L: 0, E: 0 };
-    r.forEach((x) => { if (n[x.st] !== undefined) n[x.st]++; });
+    r.forEach((x) => { const k = normSt(x.st); if (n[k] !== undefined) n[k]++; });
     return { count: r.length, n };
   }
-  const countsText = (n) => ['P', 'A', 'L', 'E'].filter((k) => n[k]).map((k) => `${n[k]} ${k}`).join(' &middot; ');
+  const countsText = (n) => [['P', 'present'], ['A', 'absent']].filter(([k]) => n[k]).map(([k, w]) => `${n[k]} ${w}`).join(' &middot; ');
 
   function lessonCard(l, idx, rows, future) {
     const day = dayOfIso(V.date);
@@ -229,7 +231,7 @@ export function installV7(api) {
     const c = subjectColor(l.e.SubjectID);
     const students = a ? assignmentStudents(a) : [];
     const m = a ? markedOf(rows, a.id || a._id, l.p) : { count: 0, n: {} };
-    const label = `${l.e.SubjectID} &middot; ${esc(l.e.Class || (l.e.Group ? `Gr ${l.e.Grade} grp ${l.e.Group}` : `Gr ${l.e.Grade} (all)`))}`;
+    const label = `${l.e.SubjectID} &middot; ${esc(l.e.Class || (l.e.Group ? `Gr ${l.e.Grade} blk ${l.e.Group}` : `Gr ${l.e.Grade} (all)`))}`;
     let status, btn = '';
     if (l.coveredBy) status = `<span class="badge badge-ie">Relief: ${esc(l.coveredBy)}</span>`;
     else if (!a) status = '<span class="muted small">Not in My subjects</span>';
@@ -266,7 +268,7 @@ export function installV7(api) {
       lessonsFor(code, date).filter((l) => !l.relief).forEach((l) => {
         const a = l.a; const sess = a ? (a.id || a._id) : '';
         const o = ov.find((x) => Number(x.p) === l.p && x.s === sess);
-        rows.push({ code, p: l.p, label: `${l.e.SubjectID} ${l.e.Class || (l.e.Group ? 'Gr ' + l.e.Grade + ' grp ' + l.e.Group : 'Gr ' + l.e.Grade)}`, o, by: o ? o.by : '', cover: l.coveredBy });
+        rows.push({ code, p: l.p, label: `${l.e.SubjectID} ${l.e.Class || (l.e.Group ? 'Gr ' + l.e.Grade + ' blk ' + l.e.Group : 'Gr ' + l.e.Grade)}`, o, by: o ? o.by : '', cover: l.coveredBy });
       });
       homeroomsOf(code).forEach((cl) => {
         const o = ov.find((x) => Number(x.p) === 0 && x.s === 'HR:' + cl.ClassID);
@@ -288,9 +290,9 @@ export function installV7(api) {
   /* ----- prefill ----- */
   function prefillFor(sid, period, session, rows) {
     const earlier = rows.filter((r) => r.i === sid && !String(r.s).startsWith('HR:') && r.p < period && r.st);
-    if (earlier.length) { earlier.sort((x, y) => y.p - x.p); return { st: earlier[0].st, from: `P${earlier[0].p}` }; }
+    if (earlier.length) { earlier.sort((x, y) => y.p - x.p); return { st: normSt(earlier[0].st), from: `P${earlier[0].p}` }; }
     const hr = rows.find((r) => r.i === sid && String(r.s).startsWith('HR:') && r.st);
-    if (hr) return { st: hr.st, from: 'Homeroom' };
+    if (hr) return { st: normSt(hr.st), from: 'Homeroom' };
     return null;
   }
   /** Homeroom day status worked out from the subject lessons of the day. */
@@ -298,13 +300,14 @@ export function installV7(api) {
     const r = rows.filter((x) => x.i === sid && !String(x.s).startsWith('HR:') && x.st);
     if (!r.length) return null;
     if (r.some((x) => x.st === 'P' || x.st === 'L')) return { st: 'P', from: 'subjects' };
-    if (r.every((x) => x.st === 'E')) return { st: 'E', from: 'subjects' };
-    return { st: 'A', from: 'subjects' };
+        return { st: 'A', from: 'subjects' };
   }
 
   /* ----- mark one lesson ----- */
   function statusButtons(cur) {
-    return ['P', 'A', 'L', 'E'].map((k) => `<button type="button" class="st st-${k} ${cur === k ? 'on' : ''}" data-st="${k}" aria-pressed="${cur === k}" title="${STATUS[k]}">${k}</button>`).join('');
+    /* only Present and Absent are offered; older Late or Excused records show as Present or Absent */
+    const shown = cur === 'L' ? 'P' : cur === 'E' ? 'A' : cur;
+    return ['P', 'A'].map((k) => `<button type="button" class="st st-${k} st-wide ${shown === k ? 'on' : ''}" data-st="${k}" aria-pressed="${shown === k}" title="${STATUS[k]}">${STATUS[k]}</button>`).join('');
   }
 
   function openLesson(idx) {
@@ -315,7 +318,7 @@ export function installV7(api) {
     const students = assignmentStudents(a);
     const rows = (V.day && V.day.rows) || [];
     const saved = {};
-    rows.filter((r) => r.s === session && r.p === period).forEach((r) => { saved[r.i] = r.st; });
+    rows.filter((r) => r.s === session && r.p === period).forEach((r) => { saved[r.i] = normSt(r.st); });
     const st = {}, pre = {}, hint = {};
     students.forEach((s) => {
       if (saved[s.StudentID]) st[s.StudentID] = saved[s.StudentID];
@@ -329,7 +332,7 @@ export function installV7(api) {
       title, wide: true,
       body: `<div class="mk-head"><span class="muted small">${esc(fmtLong(date))} &middot; ${esc(subjectName(l.e.SubjectID))} &middot; ${students.length} students${l.relief ? ` &middot; relief for ${esc(l.relief.AbsentCode)}` : ''}</span></div>
         <div class="toolbar"><button type="button" class="btn btn-sm" data-t="all">All present</button><button type="button" class="btn btn-sm" data-t="rest">Rest present</button><button type="button" class="btn btn-sm" data-t="clear">Clear</button><span class="spacer"></span><span class="mk-sum small" id="mk-sum"></span></div>
-        <p class="muted small mk-note">${Object.keys(pre).length ? 'Faint rows are copied from an earlier lesson today. Change anything that is different, then Save.' : 'P present, A absent, L late, E excused.'}</p>
+        <p class="muted small mk-note">${Object.keys(pre).length ? 'Faint rows are copied from an earlier lesson today. Change anything that is different, then Save.' : 'Tick Present or Absent for each student.'}</p>
         <div class="mk-list" id="mk-list">${students.map(rowHtml).join('') || '<p class="empty">No students are enrolled in this subject yet.</p>'}</div>`,
       footer: [
         { label: 'Cancel' },
@@ -351,9 +354,9 @@ export function installV7(api) {
       ]
     });
     const sum = () => {
-      const n = { P: 0, A: 0, L: 0, E: 0, none: 0 };
+      const n = { P: 0, A: 0, none: 0 };
       students.forEach((s) => { const k = st[s.StudentID]; if (k) n[k]++; else n.none++; });
-      $('#mk-sum', m.el).textContent = `P ${n.P} - A ${n.A} - L ${n.L} - E ${n.E}${n.none ? ` - not marked ${n.none}` : ''}`;
+      $('#mk-sum', m.el).textContent = `Present ${n.P} - Absent ${n.A}${n.none ? ` - not marked ${n.none}` : ''}`;
     };
     const paintRow = (id) => {
       const row = $(`.mk-row[data-i="${CSS.escape(id)}"]`, m.el);
@@ -391,7 +394,7 @@ export function installV7(api) {
     const rows = (V.day && V.day.rows) || [];
     const session = 'HR:' + cid;
     const saved = {};
-    rows.filter((r) => r.s === session).forEach((r) => { saved[r.i] = r.st; });
+    rows.filter((r) => r.s === session).forEach((r) => { saved[r.i] = normSt(r.st); });
     const st = {}, pre = {}, hint = {};
     students.forEach((s) => {
       if (saved[s.StudentID]) st[s.StudentID] = saved[s.StudentID];
@@ -428,9 +431,9 @@ export function installV7(api) {
       ]
     });
     const sum = () => {
-      const n = { P: 0, A: 0, L: 0, E: 0, none: 0 };
+      const n = { P: 0, A: 0, none: 0 };
       students.forEach((s) => { const k = st[s.StudentID]; if (k) n[k]++; else n.none++; });
-      $('#mk-sum', m.el).textContent = `P ${n.P} - A ${n.A} - L ${n.L} - E ${n.E}${n.none ? ` - not marked ${n.none}` : ''}`;
+      $('#mk-sum', m.el).textContent = `Present ${n.P} - Absent ${n.A}${n.none ? ` - not marked ${n.none}` : ''}`;
     };
     const paintRow = (id) => {
       const row = $(`.mk-row[data-i="${CSS.escape(id)}"]`, m.el);
@@ -468,7 +471,7 @@ export function installV7(api) {
   function monthLessons(code) {
     const out = [];
     S.assignments.filter((a) => a.TeacherCode === code).sort((x, y) => natCompare(x.SubjectID, y.SubjectID) || natCompare(x.Grade, y.Grade) || natCompare(x.Class || x.Group, y.Class || y.Group)).forEach((a) => {
-      const who = a.Class ? `Class ${a.Class}` : a.Group === api.WHOLE_GRADE_GROUP ? `Grade ${a.Grade} (whole grade)` : `Grade ${a.Grade} group ${a.Group}`;
+      const who = a.Class ? `Class ${a.Class}` : a.Group === api.WHOLE_GRADE_GROUP ? `Grade ${a.Grade} (whole grade)` : `Grade ${a.Grade} block ${a.Group}`;
       out.push({ value: a.id || a._id, label: `${a.SubjectID} - ${who}` });
     });
     homeroomsOf(code).forEach((cl) => out.push({ value: 'HR:' + cl.ClassID, label: `Homeroom ${cl.ClassID} (day attendance)` }));
@@ -494,7 +497,7 @@ export function installV7(api) {
         <div><label class="lbl" for="m-lesson">Subject or homeroom</label><select id="m-lesson" class="cell-input">${options(opts, V.mLesson, { blank: opts.length ? null : 'Nothing to choose' })}</select></div>
         <div><label class="lbl" for="m-month">Month</label><input type="month" id="m-month" class="cell-input" value="${esc(V.month)}"></div></div>
       <div class="btn-row"><button type="button" class="btn btn-primary" data-act="mpdf">Print / save as PDF</button><button type="button" class="btn" data-act="mcsv">CSV</button><button type="button" class="btn" data-act="mxlsx">Excel</button></div>
-      <p class="muted small">Dates come from the timetable (holidays removed). P shows as /, then A absent, L late, E excused. Total Absence counts A and E.</p></div>
+      <p class="muted small">Dates come from the timetable (holidays removed). P shows as /, A means absent. Total Absence counts the absences (older late or excused records are counted as absent only if they were excused).</p></div>
       <div class="panel" id="m-prev"><p class="muted">Loading...</p></div>`;
     loadMonth().then(() => paintMonthPreview());
   }
@@ -546,7 +549,7 @@ export function installV7(api) {
       const sub = c.subjectById[a.SubjectID];
       subjectText = sub ? sub.Name : a.SubjectID;
       const rec = a.Class ? c.classById[normalizeClassId(a.Class, classList())] : null;
-      gradeText = a.Class ? (rec && rec.ClassName ? `${rec.Grade} ${rec.ClassName}` : a.Class) : a.Group === api.WHOLE_GRADE_GROUP ? `${a.Grade}` : `${a.Grade} (group ${a.Group})`;
+      gradeText = a.Class ? (rec && rec.ClassName ? `${rec.Grade} ${rec.ClassName}` : a.Class) : a.Group === api.WHOLE_GRADE_GROUP ? `${a.Grade}` : `${a.Grade} (block ${a.Group})`;
       const slots = slotsOfTeacher(S.timetable, teacherCode);
       for (let d = new Date(first.replace(/-/g, '/')); d <= lastD; d = addDays(d, 1)) {
         const iso = isoOf(d);
@@ -852,14 +855,14 @@ export function installV7(api) {
       'dept-del': (b) => { const d = accessDraft(); d.Departments = d.Departments.filter((x) => x.id !== b.dataset.id); Object.values(d.Coordinators).forEach((c) => { c.Depts = (c.Depts || []).filter((x) => x !== b.dataset.id); }); touch(); },
       'mem-add': (b) => { const sel = $(`[data-memsel="${b.dataset.id}"]`, root); const dep = accessDraft().Departments.find((x) => x.id === b.dataset.id); if (dep && sel.value && !dep.members.includes(sel.value)) { dep.members.push(sel.value); touch(); } },
       'mem-del': (b) => { const dep = accessDraft().Departments.find((x) => x.id === b.dataset.id); if (dep) { dep.members = dep.members.filter((x) => x !== b.dataset.code); touch(); } },
-      'co-add': () => { const v = $('#ac-newco', root).value; if (v) { accessDraft().Coordinators[v] = { Depts: [], Teachers: [], Attendance: true, Relief: true, Timetable: false }; touch(); } },
+      'co-add': () => { const v = $('#ac-newco', root).value; if (v) { accessDraft().Coordinators[v] = { Depts: [], Teachers: [], Attendance: true, Relief: true, Timetable: false, Cocu: false }; touch(); } },
       'co-del': (b) => { delete accessDraft().Coordinators[b.dataset.code]; touch(); },
       'tea-add': (b) => { const sel = $(`[data-teasel="${b.dataset.code}"]`, root); const c = accessDraft().Coordinators[b.dataset.code]; if (c && sel.value && !(c.Teachers || []).includes(sel.value)) { c.Teachers = [...(c.Teachers || []), sel.value]; touch(); } },
       'tea-del': (b) => { const c = accessDraft().Coordinators[b.dataset.code]; if (c) { c.Teachers = (c.Teachers || []).filter((x) => x !== b.dataset.t); touch(); } },
       save: async () => {
         const d = accessDraft();
         const clean = {};
-        Object.entries(d.Coordinators).forEach(([k, c]) => { clean[k] = { Depts: uniq(c.Depts || []), Teachers: uniq(c.Teachers || []), Attendance: !!c.Attendance, Relief: !!c.Relief, Timetable: !!c.Timetable }; });
+        Object.entries(d.Coordinators).forEach(([k, c]) => { clean[k] = { Depts: uniq(c.Depts || []), Teachers: uniq(c.Teachers || []), Attendance: !!c.Attendance, Relief: !!c.Relief, Timetable: !!c.Timetable, Cocu: !!c.Cocu }; });
         const deps = d.Departments.map((x) => ({ id: x.id, name: String(x.name || '').trim() || 'Department', members: uniq(x.members || []) }));
         try { await saveDoc('settings', 'access', { Departments: deps, Coordinators: clean }); AC.dirty = false; toast('Access saved.', 'success'); logActivity('access.save', `${deps.length} departments, ${Object.keys(clean).length} coordinators`); accessRefresh(); } catch (e) { /* reported */ }
       },
@@ -894,7 +897,8 @@ export function installV7(api) {
       <div class="check-grid check-wrap">
         <label class="check"><input type="checkbox" data-code="${esc(k)}" data-perm="Attendance" ${c.Attendance ? 'checked' : ''}> See and edit attendance</label>
         <label class="check"><input type="checkbox" data-code="${esc(k)}" data-perm="Relief" ${c.Relief ? 'checked' : ''}> Plan relief</label>
-        <label class="check"><input type="checkbox" data-code="${esc(k)}" data-perm="Timetable" ${c.Timetable ? 'checked' : ''}> Edit timetables</label></div>
+        <label class="check"><input type="checkbox" data-code="${esc(k)}" data-perm="Timetable" ${c.Timetable ? 'checked' : ''}> Edit timetables</label>
+          <label class="check"><input type="checkbox" data-code="${esc(k)}" data-perm="Cocu" ${c.Cocu ? 'checked' : ''}> Edit sports and COCU</label></div>
       <span class="lbl">Departments they look after</span>
       <div class="check-grid check-wrap">${d.Departments.map((dep) => `<label class="check"><input type="checkbox" data-code="${esc(k)}" data-codept="${esc(dep.id)}" ${(c.Depts || []).includes(dep.id) ? 'checked' : ''}> ${esc(dep.name)}</label>`).join('') || '<span class="muted small">Add a department above first.</span>'}</div>
       <span class="lbl">Extra teachers</span>

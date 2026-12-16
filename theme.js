@@ -4,7 +4,7 @@
    The font is chosen by the admin in Settings for everyone; a copy is kept here so the page does not flash. */
 (function () {
   'use strict';
-  var KEY = 'iism.theme', MODE = 'iism.mode', FONT = 'iism.font';
+  var KEY = 'iism.theme', MODE = 'iism.mode', FONT = 'iism.font', OWNFONT = 'iism.font.own';
   var DEFAULT_HEX = '#79553a';
   var PRESETS = [
     { name: 'Manuscript brown (default)', hex: '#79553a' },
@@ -127,13 +127,26 @@
     if (remember) { try { localStorage.setItem(FONT, JSON.stringify({ f: f, s: s })); } catch (e) { /* storage blocked */ } }
   }
 
+  /* ----- font chosen by the person themselves (wins over the school default) ----- */
+  function getOwnFont() {
+    try { var v = JSON.parse(localStorage.getItem(OWNFONT) || 'null'); if (v && FONTS[v.f]) return { f: v.f, s: SIZES[v.s] ? v.s : 'm' }; } catch (e) { /* ignored */ }
+    return null;
+  }
+  function setOwnFont(f, s) {
+    if (!FONTS[f]) f = 'comfortaa';
+    if (!SIZES[s]) s = 'm';
+    try { localStorage.setItem(OWNFONT, JSON.stringify({ f: f, s: s })); } catch (e) { /* storage blocked */ }
+    applyFont(f, s, false);
+  }
+  function clearOwnFont() { try { localStorage.removeItem(OWNFONT); } catch (e) { /* storage blocked */ } }
+
   window.IISMTheme = {
     PRESETS: PRESETS, DEFAULT: DEFAULT_HEX, FONTS: FONTS, SIZES: SIZES,
     get: get, set: set, apply: apply, validHex: validHex,
     getMode: getMode, setMode: setMode, toggleMode: toggleMode, isDark: isDark,
-    getFont: getFont, applyFont: applyFont
+    getFont: getFont, applyFont: applyFont, getOwnFont: getOwnFont, setOwnFont: setOwnFont, clearOwnFont: clearOwnFont
   };
-  var fs = getFont();
+  var fs = getOwnFont() || getFont();
   applyFont(fs.f, fs.s, false);
   apply();
   if (window.matchMedia) {
