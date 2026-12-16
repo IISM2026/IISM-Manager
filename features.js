@@ -1,5 +1,5 @@
 /* =====================================================================
-   IISM Academic Manager - extra tabs
+   Edu Studio - extra tabs
    Attendance lists, Academic calendar and Activity log (admin).  Loaded by app.js:  installFeatures(api).
    ===================================================================== */
 
@@ -27,7 +27,7 @@ export function installFeatures(api) {
    ===================================================================== */
 
 /** Events of the school calendar that close the school (public holidays, term and semester breaks). */
-function closedDates(api, fromIso, toIso) {
+export function closedDates(api, fromIso, toIso) {
   const set = new Set();
   api.S.calendar.forEach((e) => {
     if (!(e.Holiday === true || e.Type === 'holiday' || e.Type === 'break')) return;
@@ -197,7 +197,7 @@ function installAttendance(api) {
   const sheetsHtml = () => sheetPages().map(sheetHtml).join('');
 
   function build() {
-    const root = $('#view-attendance');
+    const root = $('#att-blank');
     root.innerHTML = `<div class="panel"><h2>Attendance sheet</h2>
       <div id="at-controls"></div></div>
       <div class="panel"><div class="toolbar"><b id="at-sum"></b><span class="spacer"></span>
@@ -252,7 +252,7 @@ function installAttendance(api) {
   }
 
   function paintPreview() {
-    const root = $('#view-attendance');
+    const root = $('#att-blank');
     if (!root || !$('#at-preview', root)) return;
     const pages = sheetPages();
     const cols = dateColumns();
@@ -265,7 +265,7 @@ function installAttendance(api) {
   }
 
   function refresh() {
-    const root = $('#view-attendance');
+    const root = $('#att-blank');
     if (!root || !$('#at-controls', root)) return;
     const c = ctx();
     if (!isAdmin() && !UI.teacher) {
@@ -845,7 +845,7 @@ function installCalendar(api) {
     const esc2 = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
     const dt = (iso, time) => iso.replace(/-/g, '') + (time ? 'T' + time.replace(':', '') + '00' : '');
     const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
-    const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//IISM Academic Manager//Calendar//EN', 'CALSCALE:GREGORIAN'];
+    const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Edu Studio//Calendar//EN', 'CALSCALE:GREGORIAN'];
     S.calendar.slice().sort((a, b) => String(a.Start).localeCompare(String(b.Start))).forEach((e) => {
       const timed = e.AllDay === false && e.StartTime;
       out.push('BEGIN:VEVENT', `UID:${(e.EventID || e._id)}@iism-academic-manager`, `DTSTAMP:${stamp}`, `SUMMARY:${esc2(e.Title)}`);

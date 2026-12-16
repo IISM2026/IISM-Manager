@@ -1,13 +1,13 @@
-/* IISM Academic Manager - service worker.
+/* Edu Studio - service worker.
    Makes the app installable and lets the app shell open offline.
    - Same-origin files: network first (so a new upload shows up straight away), cache as the fallback.
    - The Supabase library from cdn.jsdelivr.net: cache first (the URL is pinned to one version).
    - Database and sign-in traffic is never touched here; data-layer.js keeps its own offline copy.
    Bump CACHE_VERSION if you ever need to force every device to drop its old copy. */
 
-const CACHE_VERSION = 'iism-sb-5';
+const CACHE_VERSION = 'iism-sb-7';
 const SHELL = [
-  './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './sample-data.js',
+  './', './index.html', './style.css', './app.js', './theme.js', './rules-engine.js', './importer.js', './features.js', './v7.js', './sample-data.js',
   './supabase-config.js', './data-layer.js', './marks.html', './marks.js', './marks-engine.js', './marks-charts.js', './marks.css', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'
 ];

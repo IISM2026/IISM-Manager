@@ -1,4 +1,4 @@
-/* IISM Marks - side app. Same database and same sign-in as the Academic Manager.
+/* IISM Marks - side app. Same database and same sign-in as the Edu Studio.
    Teachers key in raw marks for their own class/group only; everyone signed in can analyse and compare.
    Marks are private: the public cannot read them (see marks-schema.sql). */
 import { supabase, IS_CONFIGURED, LOAD_ERROR } from './supabase-config.js';
@@ -312,9 +312,9 @@ async function renderMine(token) {
   }).join('');
   $('#main').innerHTML = `<div class="panel"><div class="panel-head"><h2>My classes</h2>
     ${isAdmin() ? `<select class="cell-input" id="mine-teacher" aria-label="Teacher">${opts(teachers, V.mine.teacher, 'All teachers')}</select>` : ''}</div>
-    <p class="mk-note">Open a row to key in marks. Classes and groups come from the subjects assigned in the Academic Manager.</p>
+    <p class="mk-note">Open a row to key in marks. Classes and groups come from the subjects assigned in the Edu Studio.</p>
     <div class="mk-wrap"><table class="data"><thead><tr><th>Subject</th><th>Grade</th><th>Class / group</th>${isAdmin() ? '<th>Teacher</th>' : ''}<th class="num">Students</th><th class="num">Assessments</th><th class="num">Marks in</th><th class="num">Average</th><th></th></tr></thead>
-    <tbody>${rows || `<tr><td colspan="9" class="empty">No subjects assigned yet. Add them in the Academic Manager &gt; My subjects.</td></tr>`}</tbody></table></div></div>`;
+    <tbody>${rows || `<tr><td colspan="9" class="empty">No subjects assigned yet. Add them in the Edu Studio &gt; My subjects.</td></tr>`}</tbody></table></div></div>`;
 }
 
 /* ---------- mark entry grid ---------- */

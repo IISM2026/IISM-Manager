@@ -1,6 +1,6 @@
 /* =====================================================================
    rules-engine.js
-   Pure, DOM-free, database-free logic for the IISM Academic Manager:
+   Pure, DOM-free, database-free logic for the Edu Studio:
    curriculum rules, class-ID normalisation, enrolment validation,
    teacher resolution, workload, exam matching / conflict detection,
    and CSV helpers.  Safe to unit-test in Node.

@@ -36,6 +36,9 @@ const SPEC = {
   calendar_events: { pk: 'event_id', idf: 'EventID',
     f: [['Title', 'title', 's'], ['Start', 'start_date', 's'], ['End', 'end_date', 's'], ['AllDay', 'all_day', 'b'], ['StartTime', 'start_time', 's'],
       ['EndTime', 'end_time', 's'], ['Type', 'type', 's'], ['Color', 'color', 's'], ['Notes', 'notes', 's'], ['Holiday', 'holiday', 'b']] },
+  relief: { pk: 'id', idf: null,
+    f: [['Date', 'rel_date', 's'], ['Period', 'period', 'i'], ['AbsentCode', 'absent_code', 's'], ['ReliefCode', 'relief_code', 's'],
+      ['Entries', 'entries', 'a'], ['Note', 'note', 's'], ['By', 'by_code', 's']] },
   activity_log: { pk: 'id', idf: null,
     f: [['Actor', 'actor', 's'], ['Role', 'role', 's'], ['Action', 'action', 's'], ['Summary', 'summary', 's'], ['At', 'at_time', 's'], ['TeacherCode', 'teacher_code', 's']],
     noExtra: true },
@@ -43,9 +46,9 @@ const SPEC = {
 };
 
 /** Tables that update live. The others load once and refresh on the Refresh button. */
-const LIVE = ['students', 'teaching_assignments', 'timetable', 'exam_timetable', 'settings'];
+const LIVE = ['students', 'teaching_assignments', 'timetable', 'exam_timetable', 'settings', 'relief'];
 const PAGE = 1000;
-const IGNORE = new Set(['TeacherPass', 'EnrolBy', 'id']);
+const IGNORE = new Set(['TeacherPass', 'LoginCode', 'EnrolBy', 'id']);
 const ONE = (v) => JSON.parse(JSON.stringify(v));
 
 /* ---------- value conversion ---------- */
@@ -255,13 +258,13 @@ export function makeSupabaseStore() {
     const groups = new Map();
     run.forEach((op) => {
       const pass = op.data.TeacherPass;
-      const code = t === 'activity_log' ? op.data.Actor : op.data.TeacherCode;
+      const code = op.data.LoginCode || (t === 'activity_log' ? op.data.Actor : op.data.TeacherCode);
       const key = code + '\u0000' + pass;
       if (!groups.has(key)) groups.set(key, { code, pass, ops: [] });
       groups.get(key).ops.push(op);
     });
     for (const g of groups.values()) {
-      const items = g.ops.map((o) => { const doc = { ...o.data }; delete doc.TeacherPass; return { id: o.id, doc }; });
+      const items = g.ops.map((o) => { const doc = { ...o.data }; delete doc.TeacherPass; delete doc.LoginCode; return { id: o.id, doc }; });
       if (t === 'teaching_assignments') await rpc('teacher_save_assignments', { p_code: g.code, p_pass: g.pass, p_items: items });
       else if (t === 'timetable') await rpc('teacher_save_slots', { p_code: g.code, p_pass: g.pass, p_items: items });
       else if (t === 'activity_log') for (const it of items) await rpc('teacher_log', { p_code: g.code, p_pass: g.pass, p_id: it.id, p_doc: it.doc });
@@ -377,6 +380,24 @@ export function makeSupabaseStore() {
       per.forEach((e, id) => merges.push({ type: 'merge', col: 'students', id, data: { EnrolledSubjects: e } }));
       await store.batch(merges);
     },
+
+    /* ----- relief (cover) records: always saved through checked database functions ----- */
+    async reliefSave(items, by, pass) {
+      await rpc('relief_save', { p_code: by || '', p_pass: pass || '', p_items: items.map((it) => ({ id: it.id, doc: it.doc })) });
+      items.forEach((it) => applyLocal({ type: 'set', col: 'relief', id: it.id, data: { ...it.doc, By: by || 'Admin' } }));
+      emit('relief', false);
+    },
+    async reliefDelete(ids, by, pass) {
+      await rpc('relief_delete', { p_code: by || '', p_pass: pass || '', p_ids: ids });
+      ids.forEach((id) => cache.relief.delete(id));
+      emit('relief', false);
+    },
+
+    /* ----- attendance records (not public: read and written through checked database functions) ----- */
+    attSave(rows, by, pass) { return rpc('att_save', { p_code: by || '', p_pass: pass || '', p_rows: rows }); },
+    attDay(date, ids, by, pass) { return rpc('att_day', { p_code: by || '', p_pass: pass || '', p_date: date, p_ids: ids }); },
+    attOverview(date, by, pass) { return rpc('att_overview', { p_code: by || '', p_pass: pass || '', p_date: date }); },
+    attRange(from, to, session, by, pass) { return rpc('att_range', { p_code: by || '', p_pass: pass || '', p_from: from, p_to: to, p_session: session }); },
 
     /** Newest rows first, never more than n. */
     async recent(t, field, n) {
