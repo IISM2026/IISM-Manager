@@ -150,11 +150,45 @@ export function defaultGroupFor(subject) {
 /* ---------- Curriculum requirements ---------- */
 
 /**
+ * Custom core subjects. The admin can make a subject core (or not core) for any grade in Manage > Subject setup.
+ * subject.CoreOn = grades where the subject is core, subject.CoreOff = grades where the built-in core is switched off.
+ * buildContext() reads them from the subject list; requirementsFor() applies them to every student.
+ */
+let CORE_ON = {};
+let CORE_OFF = {};
+let SUBJ_NAME = {};
+/** The subject name for a SubjectID (the app shows names, never codes). */
+export const nameOfSubject = (id) => SUBJ_NAME[id] || id || '';
+export function setCoreOverrides(subjects) {
+  SUBJ_NAME = {};
+  (subjects || []).forEach((s) => { SUBJ_NAME[s.SubjectID] = s.Name; });
+  const on = {}, off = {};
+  (subjects || []).forEach((s) => {
+    (s.CoreOn || []).forEach((g) => { (on[Number(g)] ||= new Set()).add(s.Name); });
+    (s.CoreOff || []).forEach((g) => { (off[Number(g)] ||= new Set()).add(s.Name); });
+  });
+  CORE_ON = on; CORE_OFF = off;
+}
+function applyCore(req, grade) {
+  const on = CORE_ON[grade], off = CORE_OFF[grade];
+  if (!on && !off) return req;
+  const offS = off || new Set(), onS = new Set([...(on || [])].filter((n) => !(req.ie && IE_REMOVED.includes(n))));
+  const core = req.core.filter((n) => !offS.has(n));
+  onS.forEach((n) => { if (!core.includes(n)) core.push(n); });
+  const slots = req.slots.map((sl) => ({ ...sl, options: sl.options.filter((o) => !onS.has(o)) })).filter((sl) => sl.options.length);
+  return { ...req, core, slots, standard: core.length + slots.length };
+}
+
+/**
  * Return the requirement set for a student.
  * { mode: 'lower'|'science'|'humanities'|'unassigned'|'none',
  *   core: [subject...], slots: [{id,label,options:[...]}], standard: n, ie: bool }
  */
 export function requirementsFor(grade, stream, ie = false) {
+  const req = baseRequirements(grade, stream, ie);
+  return req.mode === 'unassigned' || req.mode === 'none' ? req : applyCore(req, Number(grade));
+}
+function baseRequirements(grade, stream, ie) {
   grade = Number(grade);
   if (grade >= 7 && grade <= 9) {
     let core = [...LOWER_CORE];
@@ -213,6 +247,7 @@ export function subjectsOfferedToGrade(grade) {
     take(requirementsFor(grade, STREAM.SCIENCE));
     take(requirementsFor(grade, STREAM.HUMANITIES));
   }
+  (CORE_ON[grade] || new Set()).forEach((n) => names.add(n));
   const order = DEFAULT_SUBJECTS.map(([, n]) => n);
   return [...names].sort((a, b) => {
     const ia = order.indexOf(a), ib = order.indexOf(b);
@@ -237,11 +272,46 @@ export function papersFor(sub, grade) {
   if (!sub) return [];
   const by = sub.ExamPapersByGrade || {};
   const own = by[String(Number(grade))];
-  if (Array.isArray(own) && own.length) return own.filter(Boolean);
+  if (Array.isArray(own)) return own.filter(Boolean); // an empty list on purpose = no exam paper
   if (hasNoPaper(sub)) return [];
   const legacy = (sub.ExamPapers || []).filter(Boolean);
   if (legacy.length > 1 && Number(grade) >= 10) return legacy;
   return ['Paper 1'];
+}
+
+/* ---------- How a subject is taught: whole class, subject block, or whole grade ---------- */
+
+export const SUBJECT_MODES = [['class', 'Whole class'], ['block', 'Subject block'], ['whole', 'Whole grade']];
+/** Built-in default for one grade: whole grade (PE), subject block (a track or elective choice, Intensive English), else whole class. */
+export function autoModeFor(sub, grade) {
+  if (!sub) return 'class';
+  if (sub.WholeGrade === true || WHOLE_GRADE_SUBJECTS.includes(sub.Name)) return 'whole';
+  if (IE_SUBJECTS.includes(sub.Name)) return 'block';
+  grade = Number(grade);
+  const streams = grade >= 10 ? [STREAM.SCIENCE, STREAM.HUMANITIES] : [STREAM.LOWER];
+  return streams.some((st) => requirementsFor(grade, st, false).slots.some((sl) => sl.options.includes(sub.Name))) ? 'block' : 'class';
+}
+/** The way a subject is taught in a grade: the admin's choice when there is one, otherwise the automatic default. */
+export function subjectModeFor(sub, grade) {
+  if (!sub) return 'class';
+  if (sub.Mode === 'class' || sub.Mode === 'block' || sub.Mode === 'whole') return sub.Mode;
+  return autoModeFor(sub, grade);
+}
+/** The same as coreStateFor, but with the admin's custom core choices switched off (what the built-in curriculum says). */
+export function baseCoreStateFor(sub, grade) {
+  const on = CORE_ON, off = CORE_OFF;
+  CORE_ON = {}; CORE_OFF = {};
+  try { return coreStateFor(sub, grade); } finally { CORE_ON = on; CORE_OFF = off; }
+}
+/** Where a subject stands in a grade: 'core' (every student), 'stream' (core for one stream only), 'choice' or ''. */
+export function coreStateFor(sub, grade) {
+  grade = Number(grade);
+  const streams = grade >= 10 ? [STREAM.SCIENCE, STREAM.HUMANITIES] : [STREAM.LOWER];
+  const reqs = streams.map((st) => requirementsFor(grade, st, false));
+  const inCore = reqs.filter((r) => r.core.includes(sub.Name)).length;
+  if (inCore === reqs.length) return 'core';
+  if (inCore > 0) return 'stream';
+  return reqs.some((r) => r.slots.some((sl) => sl.options.includes(sub.Name))) ? 'slot' : '';
 }
 
 /** Effective stream of a student (student's own value, else class value, else Lower for 7-9). */
@@ -341,6 +411,7 @@ export function autoAssignEnrolment(student, classDoc, subjectByName) {
  * state = { staff, students, classes, subjects, assignments, venues, exams }
  */
 export function buildContext(state) {
+  setCoreOverrides(state.subjects);
   const staffByCode = {};
   state.staff.forEach((s) => { staffByCode[s.TeacherCode] = s; });
   const classById = {};
@@ -759,10 +830,10 @@ export function entryFromAssignment(a, classIds) {
   };
 }
 
-/** Short text for a timetable entry, e.g. "10G ISL" or "Gr 9 MAT blk 01". */
+/** Short text for a timetable entry, e.g. "Islamic Studies - 10G" or "Mathematics - Gr 9 blk IIS1436". */
 export function entryLabel(e) {
   const who = e.Class ? e.Class : e.Group === WHOLE_GRADE_GROUP ? `Gr ${e.Grade || '?'} (all)` : `Gr ${e.Grade || '?'}${e.Group ? ' blk ' + e.Group : ''}`;
-  return `${e.SubjectID} - ${who}`;
+  return `${nameOfSubject(e.SubjectID)} - ${who}`;
 }
 
 /** Map `${Day}${Period}` -> slot doc for one teacher. */

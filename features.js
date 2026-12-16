@@ -248,7 +248,7 @@ function installAttendance(api) {
   function mineOptions() {
     const code = myCode();
     return S.assignments.filter((a) => a.TeacherCode === code).sort((x, y) => natCompare(x.SubjectID, y.SubjectID) || natCompare(x.Grade, y.Grade) || natCompare(x.Class || x.Group, y.Class || y.Group))
-      .map((a) => ({ value: aid(a), label: `${a.SubjectID} - ${a.Class ? 'Class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'Grade ' + a.Grade + ' whole grade' : 'Grade ' + a.Grade + ' group ' + a.Group}` }));
+      .map((a) => ({ value: aid(a), label: `${api.subjectName(a.SubjectID)} - ${a.Class ? 'Class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'Grade ' + a.Grade + ' whole grade' : 'Grade ' + a.Grade + ' group ' + a.Group}` }));
   }
 
   function paintPreview() {
@@ -278,14 +278,14 @@ function installAttendance(api) {
     const subs = A.grade ? offeredSubjects(A.grade) : [];
     let pick = '';
     if (A.src === 'mine') {
-      pick = `${isAdmin() ? `<div><label class="lbl" for="at-teacher">Teacher</label><select id="at-teacher" class="cell-input">${options(teachers, A.teacher, { blank: 'Choose teacher' })}</select></div>` : ''}
+      pick = `${isAdmin() ? `<div><label class="lbl" for="at-teacher">Teacher</label><select id="at-teacher" class="cell-input">${options(teachers, A.teacher, { blank: 'Choose a teacher' })}</select></div>` : ''}
         <div><label class="lbl" for="at-assign">My subject</label><select id="at-assign" class="cell-input">${options(mineOptions(), A.assign, { blank: mineOptions().length ? 'Choose subject and class or group' : 'No subject added yet' })}</select></div>`;
     } else if (A.src === 'class') {
-      pick = `<div><label class="lbl" for="at-cls">Class</label><select id="at-cls" class="cell-input">${options(S.classes.map((x) => x.ClassID).sort(natCompare), A.cls, { blank: 'Choose class' })}</select></div>`;
+      pick = `<div><label class="lbl" for="at-cls">Class</label><select id="at-cls" class="cell-input">${options(S.classes.map((x) => x.ClassID).sort(natCompare), A.cls, { blank: 'Choose a class' })}</select></div>`;
     } else {
-      pick = `<div><label class="lbl" for="at-grade">Grade</label><select id="at-grade" class="cell-input">${options(grades, A.grade, { blank: 'Choose grade' })}</select></div>
-        <div><label class="lbl" for="at-subject">Subject</label><select id="at-subject" class="cell-input" ${A.grade ? '' : 'disabled'}>${options(subs.map((x) => ({ value: x.SubjectID, label: `${x.SubjectID} - ${x.Name}` })), A.subject, { blank: 'Choose subject' })}</select></div>
-        <div><label class="lbl" for="at-section">Class or group</label><select id="at-section" class="cell-input" ${A.subject ? '' : 'disabled'}>${options(sectionChoices(), A.section, { blank: 'Choose class or group' })}</select></div>`;
+      pick = `<div><label class="lbl" for="at-grade">Grade</label><select id="at-grade" class="cell-input">${options(grades, A.grade, { blank: 'Choose a grade' })}</select></div>
+        <div><label class="lbl" for="at-subject">Subject</label><select id="at-subject" class="cell-input" ${A.grade ? '' : 'disabled'}>${options(subs.map((x) => ({ value: x.SubjectID, label: x.Name })), A.subject, { blank: 'Choose a subject' })}</select></div>
+        <div><label class="lbl" for="at-section">Class or group</label><select id="at-section" class="cell-input" ${A.subject ? '' : 'disabled'}>${options(sectionChoices(), A.section, { blank: 'Choose a class or block' })}</select></div>`;
     }
     const secs = sections();
     const first = secs[0];

@@ -41,6 +41,7 @@ export function installV8(api) {
     saveDoc, confirmDialog, showTab, tabAllowed, teachingStaff, departments, departmentOf, roleLevel, logActivity,
     gradeList, docId, setSidebar, sidebarOpen, openThemePicker, openTeacherLogin
   } = api;
+  const { lockedNow, lockNoteHtml } = api;
 
   const cred = () => (isAdmin() ? ['', ''] : UI.teacher ? [UI.teacher.code, UI.teacher.pass] : null);
   const signedTeacher = () => !isAdmin() && !!UI.teacher;
@@ -250,6 +251,7 @@ export function installV8(api) {
     const c = cred();
     if (!c) return;
     const rows = [...CO.dirty.entries()].map(([id, r]) => ({ id: docId(id), house: r.house, club: r.club, sports: r.sports, uniform: r.uniform, elite: r.elite }));
+    if (lockedNow('Cocu')) return;
     CO.saving = true; coBar();
     try {
       for (let i = 0; i < rows.length; i += 200) await store.cocuSave(rows.slice(i, i + 200), c[0], c[1]);
@@ -824,10 +826,11 @@ export function installV8(api) {
       st.push({ title: 'Teachers sign in here', text: 'Teachers sign in with their short name and passcode to see their timetable, take attendance and manage their subjects.', sel: '#btn-top-signin' });
     } else if (lvl === 'admin') {
       if (has('dashboard')) st.push({ title: 'Dashboard', text: 'Problems to fix, workloads and a quick picture of the school.', sel: tab('dashboard'), menu: true });
-      if (has('subjects')) st.push({ title: 'Subjects and assignments', text: 'Assign a subject to a whole class, or to a subject block with a teacher and a venue for each teacher.', sel: tab('subjects'), menu: true });
+      if (has('subjects')) st.push({ title: 'Subjects and assignments', text: 'Use Subject setup to choose, for each grade, which subjects are core, and how each is taught (whole class or subject block).', sel: tab('subjects'), menu: true });
       if (has('cocu')) st.push({ title: 'Sports & COCU', text: 'A sheet by grade and class. Choose sports, club or society, uniform body, optional elite club and house from the dropdowns. Sort, search, and export as PDF or CSV.', sel: tab('cocu'), menu: true });
       if (has('notices')) st.push({ title: 'Messages', text: 'Write banner announcements, send notifications to all teachers or to specific ones, and read feedback.', sel: tab('notices'), menu: true });
-      if (has('access')) st.push({ title: 'Access', text: 'Choose coordinators, departments and what each coordinator may do.', sel: tab('access'), menu: true });
+      if (has('settings')) st.push({ title: 'Lock changes', text: 'When the teachers have filled in their subjects, switch on Lock changes in Settings. Then only you can make changes.', sel: tab('settings'), menu: true });
+      if (has('access')) st.push({ title: 'Access', text: 'A table of every teacher and the tabs they can open. Also coordinators and departments.', sel: tab('access'), menu: true });
     } else {
       st.push({ title: 'Your badge', text: 'This shows your short name. Tap it to change how the app looks for you.', sel: '#side-user', menu: true });
       if (has('mysubjects')) st.push({ title: 'My subjects', text: 'Add the classes you teach. Choose Whole class, or Subject block when your students come from different classes (a venue is needed for a block).', sel: tab('mysubjects'), menu: true });
@@ -960,7 +963,7 @@ export function installV8(api) {
     on('#btn-feedback', () => openFeedback());
     on('#btn-bell', () => openNotes());
     on('#btn-tour', () => { if (!wide()) setSidebar(false); startTour(); });
-    on('#side-user', () => { if (UI.teacher || isAdmin()) openThemePicker(); else openTeacherLogin(); });
+    on('#side-user', () => { if (!wide()) setSidebar(false); if (UI.teacher || isAdmin()) openThemePicker(); else openTeacherLogin(); });
     const bar = $('#notice-bar');
     if (bar) bar.addEventListener('click', (e) => {
       const x = e.target.closest('[data-close]');

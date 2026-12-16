@@ -1099,3 +1099,31 @@ textarea.cell-input { width: 100%; resize: vertical; font: inherit; }
 .co-ptable tr { page-break-inside: avoid; }
 .co-ptable .n { width: 24px; text-align: right; }
 .co-sel { min-width: 108px; font-size: .86rem; padding: 4px 6px; }
+
+/* ---------- v10: lock, subject setup table, access table ---------- */
+.save-bar { position: sticky; bottom: 0; z-index: 10; display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--teal-600); border-radius: var(--radius); padding: 10px 14px; margin: 8px 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, .12); }
+.save-bar[hidden] { display: none; }
+.lock-banner { background: var(--gold-100); color: #5b4100; border: 1px solid var(--gold-500); border-radius: var(--radius); padding: 8px 12px; margin: 0 0 10px; font-size: .9rem; }
+.lock-note { background: var(--gold-100); color: #5b4100; border: 1px solid var(--gold-500); }
+.lock-panel.is-on { border-color: var(--gold-500); }
+.lk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; margin: 8px 0; }
+.lk-row, .lk-master { display: flex; align-items: center; gap: 6px; }
+.lk-master { font-weight: 700; }
+.chip-core { background: var(--teal-600); color: #fff; }
+table.sj-setup { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: .88rem; }
+table.sj-setup th, table.sj-setup td { border-bottom: 1px solid var(--line); padding: 5px 8px; white-space: nowrap; vertical-align: middle; }
+table.sj-setup thead th { position: sticky; top: 0; z-index: 3; background: var(--teal-50); }
+table.sj-setup tbody td:first-child, table.sj-setup thead th:first-child { position: sticky; left: 0; z-index: 2; background: var(--card); box-shadow: 1px 0 0 var(--line); }
+table.sj-setup thead th:first-child { background: var(--teal-50); z-index: 4; }
+table.sj-setup select { padding: 3px 6px; font-size: .84rem; min-width: 0; max-width: 150px; }
+table.sj-gtable { width: 100%; border-collapse: collapse; font-size: .9rem; }
+table.sj-gtable th, table.sj-gtable td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: middle; }
+.ac-matrix table { width: max-content; min-width: 100%; font-size: .88rem; }
+.ac-matrix th.ac-col { text-align: center; white-space: nowrap; }
+.ac-matrix th.ac-col .check { flex-direction: column; gap: 2px; align-items: center; }
+.ac-matrix td.ac-cell { text-align: center; }
+.ac-matrix tbody tr[hidden] { display: none; }
+@media (max-width: 640px) {
+  .save-bar, .ac-bar { flex-wrap: wrap; }
+  table.sj-setup select { max-width: 120px; }
+}

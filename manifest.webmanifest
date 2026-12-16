@@ -3,7 +3,7 @@
   "short_name": "Edu Studio",
   "description": "Students, teachers, subjects and exam timetable.",
   "id": "./",
-  "start_url": "./index.html#students",
+  "start_url": "./index.html#home",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
@@ -16,7 +16,7 @@
     { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Students", "short_name": "Students", "url": "./index.html#students" },
+    { "name": "Students", "short_name": "Students", "url": "./index.html#home" },
     { "name": "Teachers", "short_name": "Teachers", "url": "./index.html#teachers" },
     { "name": "Exams", "short_name": "Exams", "url": "./index.html#exams" }
   ]

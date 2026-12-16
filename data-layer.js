@@ -204,7 +204,14 @@ export function makeSupabaseStore() {
     return s.loading;
   }
 
-  function startLive() {
+  /** The live connection is closed when the page has been in the background for a while (saves the free database's memory and connections), and reopened with a fresh read on return. */
+  let liveWanted = false, idleTimer = null;
+  function stopLive() {
+    if (!channel || !supabase) return;
+    try { supabase.removeChannel(channel); } catch (e) { /* already closed */ }
+    channel = null;
+  }
+  function startLive(resync) {
     if (channel || !supabase) return;
     channel = supabase.channel('iism-live');
     LIVE.forEach((t) => {
@@ -219,7 +226,7 @@ export function makeSupabaseStore() {
         later(t);
       });
     });
-    let down = false;
+    let down = !!resync;
     channel.subscribe((status) => {
       if (status === 'SUBSCRIBED' && down) { down = false; LIVE.forEach((t) => { if (st[t].loaded) load(t, true).catch(() => {}); }); }
       else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') down = true;
@@ -302,7 +309,7 @@ export function makeSupabaseStore() {
       listeners[t].add(cb);
       if (st[t].loaded) queueMicrotask(() => { if (listeners[t].has(cb)) cb(docs(t), st[t].at === 0); });
       load(t, false).catch((e) => { if (onErr) onErr(e); });
-      if (LIVE.includes(t)) startLive();
+      if (LIVE.includes(t)) { liveWanted = true; startLive(); }
       return () => listeners[t].delete(cb);
     },
 
@@ -494,6 +501,15 @@ export function makeSupabaseStore() {
     }
   };
 
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) store.staleRefresh(15 * 60 * 1000); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(stopLive, 90 * 1000);
+      return;
+    }
+    clearTimeout(idleTimer);
+    if (liveWanted && !channel) startLive(true);   // reopening reads the live tables again once it connects
+    store.staleRefresh(15 * 60 * 1000);
+  });
   return store;
 }

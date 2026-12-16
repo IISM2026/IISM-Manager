@@ -20,10 +20,10 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 
 export function installV7(api) {
   const {
-    S, UI, VIEWS, $, $$, esc, options, openModal, toast, bindActions, ctx, fullName, natCompare, uniq, toCsv, isAdmin, printHtml, brand,
+    S, UI, VIEWS, $, $$, esc, options, openModal, toast, bindActions, ctx, fullName, natCompare, uniq, toCsv, isAdmin, printHtml, brand, sheetBrandHead,
     download, ensureXLSX, logActivity, showTab, saveDoc, confirmDialog, store, TT_DAYS, TT_PERIOD_NUMBERS, periodInfo, slotsOfTeacher, docId,
     assignmentStudents, teachingStaff, coordCan, coordTeachers, departments, departmentOf, subjectColor, textOn, homeroomClassesOf,
-    entryLabel, subjectName, slug, normalizeClassId
+    entryLabel, subjectName, slug, normalizeClassId, lockedNow, lockNoteHtml
   } = api;
 
   const accessConfig = () => S.settings.find((d) => d._id === 'access') || {};
@@ -186,7 +186,7 @@ export function installV7(api) {
     const date = V.date, future = date > localToday();
     const who = V.who;
     const list = actingList();
-    const picker = canPick() ? `<select id="v-who" class="cell-input" aria-label="Teacher">${isAdmin() || list.length > 1 ? `<option value="" ${who === '' ? 'selected' : ''}>Overview of all</option>` : ''}${options(list.map((k) => ({ value: k, label: `${k} - ${staffName(k)}` })), who)}</select>` : '';
+    const picker = canPick() ? `<select id="v-who" class="cell-input" aria-label="Teacher">${isAdmin() || list.length > 1 ? `<option value="" ${who === '' ? 'selected' : ''}>Overview of all</option>` : ''}${options(list.map((k) => ({ value: k, label: k })), who)}</select>` : '';
     const closed = closedDates(api, date, date).has(date);
     const bar = `<div class="panel">
       <div class="toolbar">
@@ -231,7 +231,7 @@ export function installV7(api) {
     const c = subjectColor(l.e.SubjectID, l.a && l.a.TeacherCode, l.e.Grade);
     const students = a ? assignmentStudents(a) : [];
     const m = a ? markedOf(rows, a.id || a._id, l.p) : { count: 0, n: {} };
-    const label = `${l.e.SubjectID} &middot; ${esc(l.e.Class || (l.e.Group ? `Gr ${l.e.Grade} blk ${l.e.Group}` : `Gr ${l.e.Grade} (all)`))}`;
+    const label = `${esc(subjectName(l.e.SubjectID))} &middot; ${esc(l.e.Class || (l.e.Group ? `Gr ${l.e.Grade} blk ${l.e.Group}` : `Gr ${l.e.Grade} (all)`))}`;
     let status, btn = '';
     if (l.coveredBy) status = `<span class="badge badge-ie">Relief: ${esc(l.coveredBy)}</span>`;
     else if (!a) status = '<span class="muted small">Not in My subjects</span>';
@@ -241,7 +241,7 @@ export function installV7(api) {
     return `<div class="les ${l.coveredBy ? 'les-off' : ''}" style="border-left-color:${c}">
       <div class="les-top"><span class="les-p" style="background:${c};color:${textOn(c)}">P${l.p}</span><small class="muted">${esc(timeOf(day, l.p))}</small></div>
       <div class="les-t">${label}</div>
-      <div class="les-s muted small">${esc(subjectName(l.e.SubjectID))} &middot; ${students.length} students${l.relief ? ` &middot; <b>relief for ${esc(l.relief.AbsentCode)}</b>` : ''}</div>
+      <div class="les-s muted small">${students.length} students${l.relief ? ` &middot; <b>relief for ${esc(l.relief.AbsentCode)}</b>` : ''}</div>
       <div class="les-f"><span>${status}</span>${btn}</div></div>`;
   }
 
@@ -268,7 +268,7 @@ export function installV7(api) {
       lessonsFor(code, date).filter((l) => !l.relief).forEach((l) => {
         const a = l.a; const sess = a ? (a.id || a._id) : '';
         const o = ov.find((x) => Number(x.p) === l.p && x.s === sess);
-        rows.push({ code, p: l.p, label: `${l.e.SubjectID} ${l.e.Class || (l.e.Group ? 'Gr ' + l.e.Grade + ' blk ' + l.e.Group : 'Gr ' + l.e.Grade)}`, o, by: o ? o.by : '', cover: l.coveredBy });
+        rows.push({ code, p: l.p, label: `${subjectName(l.e.SubjectID)} ${l.e.Class || (l.e.Group ? 'Gr ' + l.e.Grade + ' blk ' + l.e.Group : 'Gr ' + l.e.Grade)}`, o, by: o ? o.by : '', cover: l.coveredBy });
       });
       homeroomsOf(code).forEach((cl) => {
         const o = ov.find((x) => Number(x.p) === 0 && x.s === 'HR:' + cl.ClassID);
@@ -324,7 +324,7 @@ export function installV7(api) {
       if (saved[s.StudentID]) st[s.StudentID] = saved[s.StudentID];
       else { const p = prefillFor(s.StudentID, period, session, rows); if (p) { st[s.StudentID] = p.st; pre[s.StudentID] = true; hint[s.StudentID] = p.from; } }
     });
-    const title = `${l.e.SubjectID} ${l.e.Class || ''} - P${period}`.replace(/\s+/g, ' ');
+    const title = `${subjectName(l.e.SubjectID)} ${l.e.Class || ''} - P${period}`.replace(/\s+/g, ' ');
     const rowHtml = (s, i) => `<div class="mk-row ${pre[s.StudentID] ? 'pre' : ''}" data-i="${esc(s.StudentID)}">
       <div class="mk-name"><span class="mk-no">${i + 1}</span><span>${esc(s.Name)}<small class="mk-hint">${pre[s.StudentID] ? ` from ${esc(hint[s.StudentID])}` : ''}</small></span></div>
       <div class="mk-btns" role="group" aria-label="${esc(s.Name)}">${statusButtons(st[s.StudentID])}</div></div>`;
@@ -343,7 +343,7 @@ export function installV7(api) {
             const out = students.map((s) => ({ d: date, p: period, s: session, i: s.StudentID, st: st[s.StudentID] || '' }))
               .filter((r) => r.st || saved[r.i]);
             if (!out.length) { toast('Nothing to save yet.', 'info'); return false; }
-            try { await store.attSave(out, c[0], c[1]); } catch (e) { toast(errText(e), 'error', 8000); return false; }
+            if (lockedNow('Attendance')) return false; try { await store.attSave(out, c[0], c[1]); } catch (e) { toast(errText(e), 'error', 8000); return false; }
             const left = students.filter((s) => !st[s.StudentID]).length;
             toast(left ? `Saved. ${left} student(s) still not marked.` : 'Attendance saved.', 'success');
             logActivity('attendance.mark', `${title} ${date}`);
@@ -421,7 +421,7 @@ export function installV7(api) {
             const c = cred();
             const out = students.map((s) => ({ d: date, p: 0, s: session, i: s.StudentID, st: st[s.StudentID] || '' })).filter((r) => r.st || saved[r.i]);
             if (!out.length) { toast('Nothing to save yet.', 'info'); return false; }
-            try { await store.attSave(out, c[0], c[1]); } catch (e) { toast(errText(e), 'error', 8000); return false; }
+            if (lockedNow('Attendance')) return false; try { await store.attSave(out, c[0], c[1]); } catch (e) { toast(errText(e), 'error', 8000); return false; }
             toast('Homeroom attendance saved.', 'success');
             logActivity('attendance.homeroom', `${cid} ${date}`);
             await loadDay(true);
@@ -472,7 +472,7 @@ export function installV7(api) {
     const out = [];
     S.assignments.filter((a) => a.TeacherCode === code).sort((x, y) => natCompare(x.SubjectID, y.SubjectID) || natCompare(x.Grade, y.Grade) || natCompare(x.Class || x.Group, y.Class || y.Group)).forEach((a) => {
       const who = a.Class ? `Class ${a.Class}` : a.Group === api.WHOLE_GRADE_GROUP ? `Grade ${a.Grade} (whole grade)` : `Grade ${a.Grade} block ${a.Group}`;
-      out.push({ value: a.id || a._id, label: `${a.SubjectID} - ${who}` });
+      out.push({ value: a.id || a._id, label: `${subjectName(a.SubjectID)} - ${who}` });
     });
     homeroomsOf(code).forEach((cl) => out.push({ value: 'HR:' + cl.ClassID, label: `Homeroom ${cl.ClassID} (day attendance)` }));
     return out;
@@ -488,7 +488,7 @@ export function installV7(api) {
     if (!root) return;
     const list = actingList();
     const who = monthWho();
-    const picker = canPick() ? `<div><label class="lbl" for="m-who">Teacher</label><select id="m-who" class="cell-input">${options(list.map((k) => ({ value: k, label: `${k} - ${staffName(k)}` })), who, { blank: 'Choose teacher' })}</select></div>` : '';
+    const picker = canPick() ? `<div><label class="lbl" for="m-who">Teacher</label><select id="m-who" class="cell-input">${options(list.map((k) => ({ value: k, label: k })), who, { blank: 'Choose a teacher' })}</select></div>` : '';
     const opts = who ? monthLessons(who) : [];
     if (!V.mLesson && opts.length) V.mLesson = opts[0].value;
     if (V.mLesson && !opts.some((o) => o.value === V.mLesson)) V.mLesson = opts.length ? opts[0].value : '';
@@ -724,6 +724,7 @@ export function installV7(api) {
       assign: (b) => reliefAssign(b.dataset.abs, Number(b.dataset.p), b.dataset.rel),
       unassign: (b) => reliefRemove([b.dataset.id]),
       delrec: (b) => reliefRemove([b.dataset.id], true),
+      pdf: () => reliefPdf(),
       login: () => $('#btn-teacher').click()
     });
     root.addEventListener('change', (e) => {
@@ -742,6 +743,7 @@ export function installV7(api) {
     const slot = slots[dayOfIso(date) + p];
     if (!slot || !(slot.Entries || []).length) { toast('That lesson is not in the timetable.', 'error'); return; }
     const id = reliefId(date, p, abs);
+    if (lockedNow('Relief')) return;
     try {
       await store.reliefSave([{ id, doc: { Date: date, Period: p, AbsentCode: abs, ReliefCode: rel, Entries: slot.Entries, Note: (R.notes[id] || '').trim() } }], c[0], c[1]);
       toast(`${rel} covers period ${p} for ${abs}.`, 'success');
@@ -753,10 +755,40 @@ export function installV7(api) {
     }
   }
 
+  /** The relief sheet of the chosen day as a printable A4 page: who is away, the lesson, and who covers it. */
+  function reliefPdf() {
+    const date = R.date, day = dayOfIso(date);
+    const rows = [];
+    const done = S.relief.filter((r) => r.Date === date);
+    done.forEach((r) => rows.push({ p: Number(r.Period), abs: r.AbsentCode, entries: r.Entries || [], rel: r.ReliefCode, note: r.Note || '' }));
+    R.absent.forEach((abs) => {
+      const slots = slotsOfTeacher(S.timetable, abs);
+      lessonNumbers(day).forEach((n) => {
+        const slot = slots[day + n];
+        if (!slot || !(slot.Entries || []).length) return;
+        if (done.some((r) => Number(r.Period) === n && r.AbsentCode === abs)) return;
+        rows.push({ p: n, abs, entries: slot.Entries, rel: '', note: '' });
+      });
+    });
+    if (!rows.length) { toast('There is no relief on this day to export. Add an absent teacher or assign relief first.', 'error', 5000); return; }
+    rows.sort((x, y) => x.p - y.p || natCompare(x.abs, y.abs));
+    const body = rows.map((r) => {
+      const venues = uniq(r.entries.map((e) => (e.Venue && e.Venue !== e.Class ? e.Venue : '')).filter(Boolean)).join(', ');
+      return `<tr><td class="n">P${r.p}</td><td>${esc(timeOf(day, r.p))}</td><td><b>${esc(r.abs)}</b></td>
+        <td>${esc(uniq(r.entries.map((e) => entryLabel(e))).join(', '))}</td><td>${esc(venues)}</td>
+        <td>${r.rel ? `<b>${esc(r.rel)}</b>` : '<i>not covered yet</i>'}</td><td>${esc(r.note)}</td></tr>`;
+    }).join('');
+    printHtml(`<div class="co-print">${sheetBrandHead('<span class="ttp-teacher">Relief sheet</span>')}
+      <p class="co-pmeta"><b>${esc(fmtLong(date))}</b> &middot; ${rows.length} lesson${rows.length === 1 ? '' : 's'} &middot; ${rows.filter((r) => r.rel).length} covered</p>
+      <table class="co-ptable"><thead><tr><th class="n">Period</th><th>Time</th><th>Teacher away</th><th>Lesson</th><th>Venue</th><th>Relief teacher</th><th>Note</th></tr></thead><tbody>${body}</tbody></table></div>`, { orientation: 'landscape' });
+    logActivity('relief.pdf', `Relief sheet printed for ${date}`);
+  }
+
   async function reliefRemove(ids, ask) {
     const c = cred();
     if (!c) return;
     if (ask && !(await confirmDialog('Delete this relief record? The teacher loses this relief from the count.', { danger: true, okLabel: 'Delete' }))) return;
+    if (lockedNow('Relief')) return;
     try { await store.reliefDelete(ids, c[0], c[1]); toast('Relief removed.', 'success', 1800); logActivity('relief.remove', ids.join(', ')); } catch (e) { toast(errText(e), 'error', 8000); }
   }
 
@@ -770,9 +802,9 @@ export function installV7(api) {
     const withLessons = scope.filter((k) => dayLoad(k, date).lessons > 0 && !R.absent.includes(k));
     const chips = R.absent.map((k) => `<span class="rl-chip"><b>${esc(k)}</b> ${esc(staffName(k))}<button type="button" class="rl-x" data-act="drop" data-code="${esc(k)}" aria-label="Remove ${esc(k)}">&times;</button></span>`).join('');
     const head = `<div class="panel"><h2>Relief</h2>
-      <div class="toolbar"><button type="button" class="btn btn-sm" data-act="prev" aria-label="Previous day">&lsaquo;</button><input type="date" id="rl-date" class="cell-input" value="${esc(date)}"><button type="button" class="btn btn-sm" data-act="next" aria-label="Next day">&rsaquo;</button><button type="button" class="btn btn-sm" data-act="now">Today</button><span class="rl-day">${esc(fmtLong(date))}</span></div>
+      <div class="toolbar"><button type="button" class="btn btn-sm" data-act="prev" aria-label="Previous day">&lsaquo;</button><input type="date" id="rl-date" class="cell-input" value="${esc(date)}"><button type="button" class="btn btn-sm" data-act="next" aria-label="Next day">&rsaquo;</button><button type="button" class="btn btn-sm" data-act="now">Today</button><span class="rl-day">${esc(fmtLong(date))}</span><span class="spacer"></span><button type="button" class="btn btn-sm" data-act="pdf" title="Print or save the relief sheet of this day as PDF">Export PDF</button></div>
       ${!schoolDay(date) ? '<p class="note-warn">No school on a weekend.</p>' : ''}
-      <div class="toolbar"><select id="rl-add" class="cell-input grow" aria-label="Absent teacher">${options(withLessons.map((k) => ({ value: k, label: `${k} - ${staffName(k)} (${dayLoad(k, date).lessons} lessons)` })), '', { blank: 'Who is absent?' })}</select><button type="button" class="btn btn-primary" data-act="add">Add</button></div>
+      <div class="toolbar"><select id="rl-add" class="cell-input grow" aria-label="Absent teacher">${options(withLessons.map((k) => ({ value: k, label: `${k} (${dayLoad(k, date).lessons} lessons)` })), '', { blank: 'Choose the absent teacher' })}</select><button type="button" class="btn btn-primary" data-act="add">Add</button></div>
       <div class="rl-chips">${chips || '<span class="muted small">Add the teacher who is away. Their lessons appear below with the teachers who are free.</span>'}</div></div>`;
     const absentSet = new Set(R.absent);
     const blocks = R.absent.map((abs) => {
@@ -839,12 +871,36 @@ export function installV7(api) {
   function accessDraft() {
     if (!AC.draft || !AC.dirty) {
       const cfg = accessConfig();
-      AC.draft = clone({ Departments: departments(), Coordinators: cfg.Coordinators && typeof cfg.Coordinators === 'object' ? cfg.Coordinators : {} });
+      AC.draft = clone({ Departments: departments(), Coordinators: cfg.Coordinators && typeof cfg.Coordinators === 'object' ? cfg.Coordinators : {}, TabOff: cfg.TabOff && typeof cfg.TabOff === 'object' ? cfg.TabOff : {} });
     }
     return AC.draft;
   }
+  /** The columns of the access table. A column with perm is a coordinator permission; the others show or hide the tab for that teacher. */
+  const AC_COLS = [
+    { id: 'students', label: 'Students' }, { id: 'teachers', label: 'Teachers' }, { id: 'mysubjects', label: 'My subjects' },
+    { id: 'timetable', label: 'Timetable' }, { id: 'attendance', label: 'Attendance' },
+    { id: 'relief', label: 'Relief', perm: 'Relief' }, { id: 'cocu', label: 'Sports & COCU', perm: 'Cocu' },
+    { id: 'calendar', label: 'Calendar' }, { id: 'exams', label: 'Exams' }
+  ];
+  const acOn = (d, code, col) => (col.perm ? !!(d.Coordinators[code] || {})[col.perm] : !(d.TabOff[code] || []).includes(col.id));
+  function acSet(d, code, col, on) {
+    if (col.perm) {
+      if (!d.Coordinators[code]) d.Coordinators[code] = { Depts: [], Teachers: [], Attendance: false, Relief: false, Timetable: false, Cocu: false };
+      d.Coordinators[code][col.perm] = on;
+    } else {
+      const cur = (d.TabOff[code] || []).filter((x) => x !== col.id);
+      d.TabOff[code] = on ? cur : [...cur, col.id];
+    }
+  }
+  function accessMatrixHtml(d) {
+    const codes = teachingStaff().map((s) => s.TeacherCode).sort(natCompare);
+    const head = AC_COLS.map((c) => `<th class="ac-col"><label class="check"><input type="checkbox" data-allcol="${c.id}" aria-label="Tick all for ${esc(c.label)}"><span>${esc(c.label)}</span></label></th>`).join('');
+    const rows = codes.map((k) => `<tr data-name="${esc((k + ' ' + staffName(k)).toLowerCase())}"><td class="sticky-col"><b>${esc(k)}</b></td>${AC_COLS.map((c) => `<td class="ac-cell"><input type="checkbox" data-mx="${esc(k)}" data-col="${c.id}" ${acOn(d, k, c) ? 'checked' : ''} aria-label="${esc(k)} ${esc(c.label)}"></td>`).join('')}</tr>`).join('');
+    return `<div class="toolbar"><input id="ac-q" type="search" class="cell-input grow" placeholder="Search a teacher" aria-label="Search a teacher"><span class="muted small">${codes.length} teachers</span></div>
+      <div class="table-wrap tbl-scroll ac-matrix"><table class="data"><thead><tr><th class="sticky-col">Teacher</th>${head}</tr></thead><tbody>${rows || `<tr><td colspan="${AC_COLS.length + 1}" class="empty">No teachers yet.</td></tr>`}</tbody></table></div>`;
+  }
   const newDeptId = () => 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
-  const teacherOptions = (exclude) => teachingStaff().map((s) => s.TeacherCode).filter((k) => !exclude.includes(k)).sort(natCompare).map((k) => ({ value: k, label: `${k} - ${staffName(k)}` }));
+  const teacherOptions = (exclude) => teachingStaff().map((s) => s.TeacherCode).filter((k) => !exclude.includes(k)).sort(natCompare).map((k) => ({ value: k, label: k }));
 
   function accessBuild() {
     const root = $('#view-access');
@@ -864,17 +920,28 @@ export function installV7(api) {
         const clean = {};
         Object.entries(d.Coordinators).forEach(([k, c]) => { clean[k] = { Depts: uniq(c.Depts || []), Teachers: uniq(c.Teachers || []), Attendance: !!c.Attendance, Relief: !!c.Relief, Timetable: !!c.Timetable, Cocu: !!c.Cocu }; });
         const deps = d.Departments.map((x) => ({ id: x.id, name: String(x.name || '').trim() || 'Department', members: uniq(x.members || []) }));
-        try { await saveDoc('settings', 'access', { Departments: deps, Coordinators: clean }); AC.dirty = false; toast('Access saved.', 'success'); logActivity('access.save', `${deps.length} departments, ${Object.keys(clean).length} coordinators`); accessRefresh(); } catch (e) { /* reported */ }
+        Object.keys(clean).forEach((k) => { const c = clean[k]; if (!c.Attendance && !c.Relief && !c.Timetable && !c.Cocu && !c.Depts.length && !c.Teachers.length) delete clean[k]; });
+        const off = {};
+        Object.entries(d.TabOff || {}).forEach(([k, v]) => { const l = uniq(v || []); if (l.length) off[k] = l; });
+        try { await saveDoc('settings', 'access', { Departments: deps, Coordinators: clean, TabOff: off }); AC.dirty = false; toast('Access saved.', 'success'); logActivity('access.save', `${deps.length} departments, ${Object.keys(clean).length} coordinators`); accessRefresh(); } catch (e) { /* reported */ }
       },
       discard: () => { AC.dirty = false; accessRefresh(); }
     });
     root.addEventListener('input', (e) => {
       const t = e.target;
+      if (t.id === 'ac-q') { const q = t.value.trim().toLowerCase(); $$('.ac-matrix tbody tr', root).forEach((r) => { r.hidden = !!q && !(r.dataset.name || '').includes(q); }); return; }
       if (t.dataset && t.dataset.dname) { const dep = accessDraft().Departments.find((x) => x.id === t.dataset.dname); if (dep) { dep.name = t.value; AC.dirty = true; $('#ac-bar', root).hidden = false; } }
     });
     root.addEventListener('change', (e) => {
       const t = e.target;
-      if (t.dataset && t.dataset.perm) { const c = accessDraft().Coordinators[t.dataset.code]; if (c) { c[t.dataset.perm] = t.checked; AC.dirty = true; $('#ac-bar', root).hidden = false; } }
+      if (t.dataset && t.dataset.mx) {
+        const col = AC_COLS.find((x) => x.id === t.dataset.col);
+        if (col) { acSet(accessDraft(), t.dataset.mx, col, t.checked); AC.dirty = true; if (col.perm) accessRefresh(true); else $('#ac-bar', root).hidden = false; }
+      } else if (t.dataset && t.dataset.allcol) {
+        const col = AC_COLS.find((x) => x.id === t.dataset.allcol), d = accessDraft();
+        $$('tr:not([hidden]) [data-mx][data-col="' + t.dataset.allcol + '"]', root).forEach((i) => { i.checked = t.checked; acSet(d, i.dataset.mx, col, t.checked); });
+        AC.dirty = true; $('#ac-bar', root).hidden = false;
+      } else if (t.dataset && t.dataset.perm) { const c = accessDraft().Coordinators[t.dataset.code]; if (c) { c[t.dataset.perm] = t.checked; AC.dirty = true; accessRefresh(true); } }
       else if (t.dataset && t.dataset.codept) {
         const c = accessDraft().Coordinators[t.dataset.code];
         if (c) { c.Depts = t.checked ? uniq([...(c.Depts || []), t.dataset.codept]) : (c.Depts || []).filter((x) => x !== t.dataset.codept); AC.dirty = true; $('#ac-bar', root).hidden = false; }
@@ -890,7 +957,7 @@ export function installV7(api) {
     const deptHtml = d.Departments.map((dep) => `<div class="ac-card">
       <div class="toolbar"><input class="cell-input grow" data-dname="${esc(dep.id)}" value="${esc(dep.name)}" aria-label="Department name"><button type="button" class="btn btn-sm btn-danger-ghost" data-act="dept-del" data-id="${esc(dep.id)}">Delete</button></div>
       <div class="rl-chips">${dep.members.map((k) => `<span class="rl-chip"><b>${esc(k)}</b> ${esc(staffName(k))}<button type="button" class="rl-x" data-act="mem-del" data-id="${esc(dep.id)}" data-code="${esc(k)}" aria-label="Remove ${esc(k)}">&times;</button></span>`).join('') || '<span class="muted small">No teachers yet.</span>'}</div>
-      <div class="toolbar"><select class="cell-input grow" data-memsel="${esc(dep.id)}" aria-label="Teacher to add">${options(teacherOptions(dep.members), '', { blank: 'Add a teacher' })}</select><button type="button" class="btn btn-sm" data-act="mem-add" data-id="${esc(dep.id)}">Add</button></div></div>`).join('');
+      <div class="toolbar"><select class="cell-input grow" data-memsel="${esc(dep.id)}" aria-label="Teacher to add">${options(teacherOptions(dep.members), '', { blank: 'Choose a teacher' })}</select><button type="button" class="btn btn-sm" data-act="mem-add" data-id="${esc(dep.id)}">Add</button></div></div>`).join('');
     const cos = Object.entries(d.Coordinators).sort((x, y) => natCompare(x[0], y[0]));
     const coHtml = cos.map(([k, c]) => `<div class="ac-card">
       <div class="toolbar"><b>${esc(k)}</b> <span>${esc(staffName(k))}</span><span class="spacer"></span><button type="button" class="btn btn-sm btn-danger-ghost" data-act="co-del" data-code="${esc(k)}">Remove coordinator</button></div>
@@ -903,13 +970,14 @@ export function installV7(api) {
       <div class="check-grid check-wrap">${d.Departments.map((dep) => `<label class="check"><input type="checkbox" data-code="${esc(k)}" data-codept="${esc(dep.id)}" ${(c.Depts || []).includes(dep.id) ? 'checked' : ''}> ${esc(dep.name)}</label>`).join('') || '<span class="muted small">Add a department above first.</span>'}</div>
       <span class="lbl">Extra teachers</span>
       <div class="rl-chips">${(c.Teachers || []).map((t) => `<span class="rl-chip"><b>${esc(t)}</b> ${esc(staffName(t))}<button type="button" class="rl-x" data-act="tea-del" data-code="${esc(k)}" data-t="${esc(t)}" aria-label="Remove ${esc(t)}">&times;</button></span>`).join('') || '<span class="muted small">None.</span>'}</div>
-      <div class="toolbar"><select class="cell-input grow" data-teasel="${esc(k)}" aria-label="Teacher to add">${options(teacherOptions(c.Teachers || []), '', { blank: 'Add a teacher' })}</select><button type="button" class="btn btn-sm" data-act="tea-add" data-code="${esc(k)}">Add</button></div></div>`).join('');
+      <div class="toolbar"><select class="cell-input grow" data-teasel="${esc(k)}" aria-label="Teacher to add">${options(teacherOptions(c.Teachers || []), '', { blank: 'Choose a teacher' })}</select><button type="button" class="btn btn-sm" data-act="tea-add" data-code="${esc(k)}">Add</button></div></div>`).join('');
     root.innerHTML = `
-      <div class="panel"><h2>Access levels</h2>
-        <p class="muted small">Admin can do everything. A coordinator sees and edits what you tick, only for the departments and teachers you give them. Every other teacher works only on their own subjects, timetable and attendance. A coordinator signs in with the teacher sign in.</p></div>
+      <div class="panel"><h2>Who can open what</h2>
+        <p class="muted small">Tick the tabs each teacher can open after signing in. Relief and Sports &amp; COCU also let them edit, for themselves and the departments or teachers you add below. An unticked tab is taken off that teacher's menu. It hides the page for them. It does not lock the school lists, which stay open to visitors. To stop edits for everyone, use Lock changes in Settings.</p>
+        ${accessMatrixHtml(d)}</div>
       <div class="panel"><div class="toolbar"><h2>Departments</h2><span class="spacer"></span><button type="button" class="btn btn-sm" data-act="dept-add">+ Add department</button></div>
         <div class="ac-grid">${deptHtml || '<p class="muted">No departments yet.</p>'}</div></div>
-      <div class="panel"><div class="toolbar"><h2>Coordinators</h2><span class="spacer"></span>
+      <div class="panel"><div class="toolbar"><h2>Coordinator scope</h2><span class="spacer"></span>
         <select id="ac-newco" class="cell-input" aria-label="Teacher to make coordinator">${options(teacherOptions(Object.keys(d.Coordinators)), '', { blank: 'Choose a teacher' })}</select><button type="button" class="btn btn-sm" data-act="co-add">Make coordinator</button></div>
         <div class="ac-grid">${coHtml || '<p class="muted">No coordinators yet.</p>'}</div></div>
       <div class="ac-bar" id="ac-bar" ${AC.dirty ? '' : 'hidden'}><span>Unsaved changes</span><span class="spacer"></span><button type="button" class="btn" data-act="discard">Discard</button><button type="button" class="btn btn-primary" data-act="save">Save changes</button></div>`;
