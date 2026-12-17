@@ -73,7 +73,7 @@ function installAttendance(api) {
       classLabel = `Grade ${grade}`; gradeLabel = `${grade}`; groupLabel = 'Whole grade';
       list = S.students.filter((s) => gradeOfStudent(s) === Number(grade));
     } else if (sub && group) {
-      classLabel = `Grade ${grade}`; gradeLabel = `${grade} (block ${group})`; groupLabel = group;
+      classLabel = `Grade ${grade}`; { const bl = api.blockLabel(sub.Name, group, grade); gradeLabel = `${grade} (${bl})`; groupLabel = bl; }
       list = S.students.filter((s) => gradeOfStudent(s) === Number(grade) && (s.EnrolledSubjects || {})[sub.Name] === group);
     }
     if (!teacher && sub) {
@@ -248,7 +248,7 @@ function installAttendance(api) {
   function mineOptions() {
     const code = myCode();
     return S.assignments.filter((a) => a.TeacherCode === code).sort((x, y) => natCompare(x.SubjectID, y.SubjectID) || natCompare(x.Grade, y.Grade) || natCompare(x.Class || x.Group, y.Class || y.Group))
-      .map((a) => ({ value: aid(a), label: `${api.subjectName(a.SubjectID)} - ${a.Class ? 'Class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'Grade ' + a.Grade + ' whole grade' : 'Grade ' + a.Grade + ' group ' + a.Group}` }));
+      .map((a) => ({ value: aid(a), label: `${api.subjectName(a.SubjectID)} - ${a.Class ? 'Class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'Grade ' + a.Grade + ' whole grade' : 'Grade ' + a.Grade + ' ' + api.blockWho(a)}` }));
   }
 
   function paintPreview() {

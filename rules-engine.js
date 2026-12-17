@@ -157,17 +157,32 @@ export function defaultGroupFor(subject) {
 let CORE_ON = {};
 let CORE_OFF = {};
 let SUBJ_NAME = {};
+/** Subjects the admin switched off for a grade (Not offered in Subject setup): grade -> Set of subject names. */
+let NOT_OFF = {};
+let SUBJ_BY_NAME = {};
+/** Subjects restricted to some classes: subject name -> array of ClassIDs. */
+let ONLY_CLASSES = {};
+const hasOwnList = (sub) => !!sub && Array.isArray(sub.OfferedGrades) && (sub.OfferedGrades.length > 0 || sub.OfferedSet === true);
 /** The subject name for a SubjectID (the app shows names, never codes). */
 export const nameOfSubject = (id) => SUBJ_NAME[id] || id || '';
 export function setCoreOverrides(subjects) {
-  SUBJ_NAME = {};
-  (subjects || []).forEach((s) => { SUBJ_NAME[s.SubjectID] = s.Name; });
+  SUBJ_NAME = {}; SUBJ_BY_NAME = {};
+  (subjects || []).forEach((s) => { SUBJ_NAME[s.SubjectID] = s.Name; SUBJ_BY_NAME[s.Name] = s; });
   const on = {}, off = {};
   (subjects || []).forEach((s) => {
     (s.CoreOn || []).forEach((g) => { (on[Number(g)] ||= new Set()).add(s.Name); });
     (s.CoreOff || []).forEach((g) => { (off[Number(g)] ||= new Set()).add(s.Name); });
   });
   CORE_ON = on; CORE_OFF = off;
+  const no = {}, oc = {};
+  (subjects || []).forEach((s) => {
+    if (hasOwnList(s)) {
+      const offered = s.OfferedGrades.map(Number);
+      [7, 8, 9, 10, 11].forEach((g) => { if (!offered.includes(g)) (no[g] ||= new Set()).add(s.Name); });
+    }
+    if (Array.isArray(s.OfferedClasses) && s.OfferedClasses.length) oc[s.Name] = s.OfferedClasses.slice();
+  });
+  NOT_OFF = no; ONLY_CLASSES = oc;
 }
 function applyCore(req, grade) {
   const on = CORE_ON[grade], off = CORE_OFF[grade];
@@ -178,15 +193,40 @@ function applyCore(req, grade) {
   const slots = req.slots.map((sl) => ({ ...sl, options: sl.options.filter((o) => !onS.has(o)) })).filter((sl) => sl.options.length);
   return { ...req, core, slots, standard: core.length + slots.length };
 }
+/** Takes subjects that are not offered (to the grade, or to this class) out of what a student must take. */
+function applyOffered(req, grade, classId) {
+  const no = NOT_OFF[grade];
+  const gone = (n) => (no && no.has(n)) || (classId && ONLY_CLASSES[n] && !ONLY_CLASSES[n].includes(classId));
+  if (!no && !classId) return req;
+  const core = req.core.filter((n) => !gone(n));
+  const slots = req.slots.map((sl) => ({ ...sl, options: sl.options.filter((o) => !gone(o)) })).filter((sl) => sl.options.length);
+  if (core.length === req.core.length && slots.length === req.slots.length && slots.every((sl, i) => sl.options.length === req.slots[i].options.length)) return req;
+  return { ...req, core, slots, standard: core.length + slots.length };
+}
+/**
+ * True when a subject can be taken by a student of this grade (and class). Uses what the Subject setup table shows:
+ * the admin's own list when there is one, otherwise the curriculum. A subject the school never set up (not one of the standard names) is never blocked.
+ */
+export function subjectOfferedIn(sub, grade, classId) {
+  if (!sub) return true;
+  grade = Number(grade);
+  const known = DEFAULT_SUBJECTS.some(([, n]) => n === sub.Name);
+  let ok;
+  if (hasOwnList(sub)) ok = sub.OfferedGrades.map(Number).includes(grade);
+  else if (known) ok = subjectsOfferedToGrade(grade).includes(sub.Name);
+  else ok = true;
+  if (ok && classId && Array.isArray(sub.OfferedClasses) && sub.OfferedClasses.length && !sub.OfferedClasses.includes(classId)) ok = false;
+  return ok;
+}
 
 /**
  * Return the requirement set for a student.
  * { mode: 'lower'|'science'|'humanities'|'unassigned'|'none',
  *   core: [subject...], slots: [{id,label,options:[...]}], standard: n, ie: bool }
  */
-export function requirementsFor(grade, stream, ie = false) {
+export function requirementsFor(grade, stream, ie = false, classId = '') {
   const req = baseRequirements(grade, stream, ie);
-  return req.mode === 'unassigned' || req.mode === 'none' ? req : applyCore(req, Number(grade));
+  return req.mode === 'unassigned' || req.mode === 'none' ? req : applyOffered(applyCore(req, Number(grade)), Number(grade), classId);
 }
 function baseRequirements(grade, stream, ie) {
   grade = Number(grade);
@@ -242,7 +282,7 @@ export function subjectsOfferedToGrade(grade) {
   const take = (req) => { req.core.forEach((n) => names.add(n)); req.slots.forEach((sl) => sl.options.forEach((n) => names.add(n))); };
   if (grade >= 7 && grade <= 9) {
     take(requirementsFor(grade, STREAM.LOWER, false));
-    IE_SUBJECTS.forEach((n) => names.add(n));
+    IE_SUBJECTS.forEach((n) => { if (!(NOT_OFF[grade] && NOT_OFF[grade].has(n))) names.add(n); });
   } else if (grade >= 10 && grade <= 11) {
     take(requirementsFor(grade, STREAM.SCIENCE));
     take(requirementsFor(grade, STREAM.HUMANITIES));
@@ -299,9 +339,9 @@ export function subjectModeFor(sub, grade) {
 }
 /** The same as coreStateFor, but with the admin's custom core choices switched off (what the built-in curriculum says). */
 export function baseCoreStateFor(sub, grade) {
-  const on = CORE_ON, off = CORE_OFF;
-  CORE_ON = {}; CORE_OFF = {};
-  try { return coreStateFor(sub, grade); } finally { CORE_ON = on; CORE_OFF = off; }
+  const on = CORE_ON, off = CORE_OFF, no = NOT_OFF, oc = ONLY_CLASSES;
+  CORE_ON = {}; CORE_OFF = {}; NOT_OFF = {}; ONLY_CLASSES = {};
+  try { return coreStateFor(sub, grade); } finally { CORE_ON = on; CORE_OFF = off; NOT_OFF = no; ONLY_CLASSES = oc; }
 }
 /** Where a subject stands in a grade: 'core' (every student), 'stream' (core for one stream only), 'choice' or ''. */
 export function coreStateFor(sub, grade) {
@@ -330,7 +370,7 @@ export function evaluateStudent(student, classDoc) {
   const grade = Number(student.Grade ?? gradeOfClass(student.Class));
   const stream = effectiveStream(student, classDoc);
   const ie = !!student.IntensiveEnglish && grade >= 7 && grade <= 9;
-  const req = requirementsFor(grade, stream, ie);
+  const req = requirementsFor(grade, stream, ie, student.Class || '');
   const enrolledMap = student.EnrolledSubjects || {};
   const enrolled = Object.keys(enrolledMap);
   const has = (s) => Object.prototype.hasOwnProperty.call(enrolledMap, s);
@@ -346,8 +386,13 @@ export function evaluateStudent(student, classDoc) {
     if (hits.length) used.add(hits[0]);
     else missing.push({ type: 'slot', label: slot.label, options: slot.options });
   }
-  const extras = req.mode === 'unassigned' || req.mode === 'none' ? [] : enrolled.filter((s) => !used.has(s));
+  const live = !(req.mode === 'unassigned' || req.mode === 'none');
+  // subjects taken although they are not offered to this grade or class (set in Subject setup)
+  const notOffered = enrolled.filter((n) => !subjectOfferedIn(SUBJ_BY_NAME[n], grade, student.Class || ''));
+  const extras = live ? enrolled.filter((s) => !used.has(s) && !notOffered.includes(s)) : [];
   const ieConflicts = ie ? enrolled.filter((s) => IE_REMOVED.includes(s)) : [];
+  // Intensive English subjects taken by a student who is not in Intensive English (Grades 7-9)
+  const notIE = !ie && grade >= 7 && grade <= 9 ? enrolled.filter((s) => IE_SUBJECTS.includes(s)) : [];
   const hasException = student.ApprovedException === true;
   const hasNotes = !!String(student.SubjectOverrideNotes || '').trim();
   const noStream = req.mode === 'unassigned';
@@ -359,6 +404,8 @@ export function evaluateStudent(student, classDoc) {
     count: enrolled.length,
     missing,
     extras,
+    notOffered,
+    notIE,
     ieConflicts,
     hasException,
     hasNotes,
@@ -367,7 +414,8 @@ export function evaluateStudent(student, classDoc) {
       extra: extras.length > 0,
       exception: hasException || hasNotes,
       noStream,
-      ieConflict: ieConflicts.length > 0
+      ieConflict: ieConflicts.length > 0 || notIE.length > 0,
+      notOffered: notOffered.length > 0
     }
   };
 }
@@ -382,11 +430,11 @@ export function missingLabel(m) {
  * (core subjects + Intensive English exception). Never touches choice slots.
  * Returns { enrolled, added[], removed[] }.
  */
-export function autoAssignEnrolment(student, classDoc, subjectByName) {
+export function autoAssignEnrolment(student, classDoc, subjectByName, blockCodeFor) {
   const grade = Number(student.Grade ?? gradeOfClass(student.Class));
   const stream = effectiveStream(student, classDoc);
   const ie = !!student.IntensiveEnglish && grade >= 7 && grade <= 9;
-  const req = requirementsFor(grade, stream, ie);
+  const req = requirementsFor(grade, stream, ie, student.Class || '');
   const enrolled = { ...(student.EnrolledSubjects || {}) };
   const added = [];
   const removed = [];
@@ -394,10 +442,21 @@ export function autoAssignEnrolment(student, classDoc, subjectByName) {
     for (const s of IE_REMOVED) {
       if (enrolled[s] !== undefined) { delete enrolled[s]; removed.push(s); }
     }
+  } else if (grade >= 7 && grade <= 9) {
+    // not in Intensive English: the Intensive English subjects do not belong to this student
+    for (const s of IE_SUBJECTS) {
+      if (enrolled[s] !== undefined) { delete enrolled[s]; removed.push(s); }
+    }
+  }
+  // subjects that are not offered to this grade or class are taken off
+  for (const n of Object.keys(enrolled)) {
+    if (!subjectOfferedIn(SUBJ_BY_NAME[n], grade, student.Class || '')) { delete enrolled[n]; removed.push(n); }
   }
   for (const c of req.core) {
     if (enrolled[c] === undefined) {
-      enrolled[c] = defaultGroupFor(subjectByName && subjectByName[c] ? subjectByName[c] : { Name: c });
+      const sub = subjectByName && subjectByName[c] ? subjectByName[c] : { Name: c };
+      const own = blockCodeFor ? blockCodeFor(c, grade, student) : '';
+      enrolled[c] = own || defaultGroupFor(sub);
       added.push(c);
     }
   }
@@ -623,6 +682,68 @@ export function matchStudentsForExam(exam, ctx) {
   return out.sort(natCompare);
 }
 
+/* ---------- Exam venues: class rooms for whole-class subjects, up to 3 venues for a subject block ---------- */
+
+export const MAX_EXAM_VENUES = 3;
+
+/**
+ * The venues of an exam, in order.
+ *  - VenueMode 'class' (whole-class subject): every class sits in its own class room, taken from the students of the exam.
+ *  - Otherwise: the chosen venues (VenueIDs, or the one older VenueID).
+ */
+export function examVenueIds(exam, ctx) {
+  if (!exam) return [];
+  if (exam.VenueMode === 'class' && ctx) {
+    const set = new Set();
+    (exam.AssignedStudentIDs || []).forEach((id) => { const st = ctx.studentById[id]; if (st && st.Class) set.add(st.Class); });
+    const list = [...set].sort(natCompare);
+    if (list.length) return list;
+    return uniq((exam.MatchClasses || []).filter(Boolean)).sort(natCompare);
+  }
+  const ids = Array.isArray(exam.VenueIDs) && exam.VenueIDs.length ? exam.VenueIDs : [exam.VenueID];
+  return uniq(ids.filter(Boolean)).slice(0, MAX_EXAM_VENUES);
+}
+
+/**
+ * Where every student of an exam sits.
+ * Class rooms: each student sits in the room of their own class.
+ * Several chosen venues: students (class, then name) fill the first venue up to its seats, then the next; the last venue takes the rest.
+ * Returns { ids: [venueId], of: {studentId: venueId}, count: {venueId: n} }.
+ */
+export function examSeating(exam, ctx) {
+  const ids = examVenueIds(exam, ctx);
+  const of = {}, count = {};
+  ids.forEach((v) => { count[v] = 0; });
+  if (!ids.length) return { ids, of, count };
+  const list = (exam.AssignedStudentIDs || []).slice();
+  if (exam.VenueMode === 'class') {
+    list.forEach((id) => { const st = ctx.studentById[id]; const v = st && ids.includes(st.Class) ? st.Class : ids[0]; of[id] = v; count[v]++; });
+    return { ids, of, count };
+  }
+  if (ids.length === 1) { list.forEach((id) => { of[id] = ids[0]; }); count[ids[0]] = list.length; return { ids, of, count }; }
+  const ordered = list.sort((a, b) => {
+    const x = ctx.studentById[a] || {}, y = ctx.studentById[b] || {};
+    return natCompare(x.Class, y.Class) || natCompare(x.Name, y.Name) || natCompare(a, b);
+  });
+  let k = 0;
+  ordered.forEach((id) => {
+    while (k < ids.length - 1) {
+      const cap = Number((ctx.venueById[ids[k]] || {}).SeatingCapacity) || 0;
+      if (cap && count[ids[k]] >= cap) k++; else break;
+    }
+    of[id] = ids[k]; count[ids[k]]++;
+  });
+  return { ids, of, count };
+}
+
+/** The venue of one student in an exam ('' when none). */
+export const examVenueOf = (exam, ctx, studentId) => examSeating(exam, ctx).of[studentId] || '';
+
+/** Venue names of an exam as text, for lists and print-outs. */
+export function examVenueText(exam, ctx) {
+  return examVenueIds(exam, ctx).map((v) => (ctx.venueById[v] || {}).Name || v).join(', ');
+}
+
 /**
  * Detect scheduling problems.
  * Returns { byExam: {ExamID: [{type, severity, text}]}, all: [...] }
@@ -637,15 +758,20 @@ export function findExamConflicts(ctx) {
   };
   const label = (e) => `${(ctx.subjectById[e.SubjectID] || {}).Name || e.SubjectID} ${e.PaperName || ''}`.trim();
 
-  // capacity (single exam)
+  // capacity (single exam): every venue, each with the students who sit there
+  const seat = {};
   for (const e of exams) {
-    const v = ctx.venueById[e.VenueID];
-    const n = (e.AssignedStudentIDs || []).length;
-    if (!e.VenueID) push(e, { type: 'venue', severity: 'warn', text: 'No venue selected.' });
-    else if (!v) push(e, { type: 'venue', severity: 'warn', text: `Venue ${e.VenueID} not found.` });
-    else if (Number(v.SeatingCapacity) && n > Number(v.SeatingCapacity)) {
-      push(e, { type: 'capacity', severity: 'error', text: `${n} students exceed ${v.Name} capacity (${v.SeatingCapacity}).` });
-    }
+    const sm = examSeating(e, ctx);
+    seat[e.ExamID] = sm;
+    if (!sm.ids.length) push(e, { type: 'venue', severity: 'warn', text: 'No venue selected.' });
+    sm.ids.forEach((vid) => {
+      const v = ctx.venueById[vid];
+      const n = sm.count[vid] || 0;
+      if (!v) push(e, { type: 'venue', severity: 'warn', text: `Venue ${vid} not found.` });
+      else if (Number(v.SeatingCapacity) && n > Number(v.SeatingCapacity)) {
+        push(e, { type: 'capacity', severity: 'error', text: `${n} students exceed ${v.Name} capacity (${v.SeatingCapacity}).` });
+      }
+    });
     if (toMin(e.EndTime) <= toMin(e.StartTime)) push(e, { type: 'time', severity: 'error', text: 'End time must be after start time.' });
     if (!(e.InvigilatorTeacherCodes || []).length) push(e, { type: 'invigilator', severity: 'info', text: 'No invigilator assigned.' });
   }
@@ -670,15 +796,16 @@ export function findExamConflicts(ctx) {
         push(a, { type: 'student', severity: 'error', text: `${both.length} student(s) also sit ${label(b)} at the same time (${names}${more}).` });
         push(b, { type: 'student', severity: 'error', text: `${both.length} student(s) also sit ${label(a)} at the same time (${names}${more}).` });
       }
-      // venue sharing
-      if (a.VenueID && a.VenueID === b.VenueID) {
-        const v = ctx.venueById[a.VenueID];
-        const load = (a.AssignedStudentIDs || []).length + (b.AssignedStudentIDs || []).length;
+      // venue sharing: any venue both exams use at the same time
+      const sa = seat[a.ExamID], sb = seat[b.ExamID];
+      for (const vid of sa.ids.filter((x) => sb.ids.includes(x))) {
+        const v = ctx.venueById[vid];
+        const load = (sa.count[vid] || 0) + (sb.count[vid] || 0);
         const cap = v ? Number(v.SeatingCapacity) : 0;
         const over = cap && load > cap;
-        const text = `Venue ${v ? v.Name : a.VenueID} shared with ${label(b)} - combined ${load}${cap ? ' / ' + cap : ''} seats.`;
-        push(a, { type: 'venue', severity: over ? 'error' : 'warn', text });
-        push(b, { type: 'venue', severity: over ? 'error' : 'warn', text: `Venue ${v ? v.Name : b.VenueID} shared with ${label(a)} - combined ${load}${cap ? ' / ' + cap : ''} seats.` });
+        const nm = v ? v.Name : vid;
+        push(a, { type: 'venue', severity: over ? 'error' : 'warn', text: `Venue ${nm} shared with ${label(b)} - combined ${load}${cap ? ' / ' + cap : ''} seats.` });
+        push(b, { type: 'venue', severity: over ? 'error' : 'warn', text: `Venue ${nm} shared with ${label(a)} - combined ${load}${cap ? ' / ' + cap : ''} seats.` });
       }
     }
   }
